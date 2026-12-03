@@ -72,7 +72,7 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 
 | Requirement | Automated tests | Manual | Gap |
 | --- | --- | --- | --- |
-| FR-01 Accounts | `auth.integration`: signed-out access refused; wrong passwords; session ends on sign-out; tampered cookies; sign-in rate limit | M1 | Administrator role not built |
+| FR-01 Accounts | `auth.integration`: sign-up creates an isolated workspace; malformed, cross-site and rate-limited sign-up refused; signed-out access refused; wrong passwords; session ends on sign-out; tampered cookies; sign-in rate limit | M1 | Administrator role not built |
 | FR-02 Products | `products.test`: name, link and invalid input; `auth.integration`: remove only own product | M2 | Edit not built |
 | FR-03 Discovery | `discovery.test`: one candidate per ASIN, no invented seller or price, stops at 5, no match adds nothing | M3 | — |
 | FR-04 Matching | `matching.test`: same ASIN, different ASIN, model number, pack size, a dimension such as `1920 x 1080` is not a pack size, title stays unverified; `features/matching.feature` (`npm run test:bdd`): ASIN confirms, title alone never confirms; `crawler.test`: a direct database update stores the retailer's decision (the API route is not called) | M4 | Price-gap guard not built; no automated test of the match-decision API route (`PATCH /api/v1/observations/:id`) |

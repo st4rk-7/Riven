@@ -77,6 +77,33 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     }
     expect((await app.inject({ method: "POST", url: "/api/v1/auth/sign-in", headers: headers(), payload: {} })).statusCode).toBe(400);
   });
+  test("public sign-up creates an isolated retailer and a usable session", async () => {
+    const email = `${randomUUID()}@example.test`;
+    const signup = () => app.inject({ method: "POST", url: "/api/v1/auth/sign-up", headers: headers(), remoteAddress: "127.0.5.1",
+      payload: { retailerName: "New store", email, password } });
+    const created = await signup();
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ user: { name: "New store" }, retailer: { name: "New store" } });
+    const cookie = String(created.headers["set-cookie"]).split(";")[0];
+    const own = await app.inject({ url: "/api/v1/products", headers: headers(cookie) });
+    expect(own.statusCode).toBe(200);
+    expect(own.json().products).toEqual([]);
+    const other = await app.inject({ url: "/api/v1/products", headers: headers(await login(a)) });
+    expect(other.json().products.some((row: { id: string }) => row.id === a.product)).toBe(true);
+    expect((await signup()).statusCode).toBe(409);
+    await database.query("DELETE FROM retailers WHERE id = $1", [created.json().retailer.id]);
+  });
+  test("sign-up rejects malformed input, cross-site requests and excessive attempts", async () => {
+    const request = (payload: Record<string, string>, remoteAddress: string, origin = config.webOrigin) => app.inject({
+      method: "POST", url: "/api/v1/auth/sign-up", remoteAddress, headers: { origin }, payload,
+    });
+    expect((await request({ retailerName: "Store", email: "bad", password }, "127.0.5.2")).statusCode).toBe(400);
+    expect((await request({ retailerName: "Store", email: "new@example.test", password }, "127.0.5.3", "https://untrusted.example")).statusCode).toBe(403);
+    for (let i = 0; i < 5; i++) await request({}, "127.0.5.4");
+    const limited = await request({}, "127.0.5.4");
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBeDefined();
+  });
   test("isolates products and ignores a client-supplied retailer identity", async () => {
     const cookie = await login();
     const response = await app.inject({ url: `/api/v1/products?retailerId=${b.retailer}`, headers: { ...headers(cookie), "x-retailer-id": b.retailer } });

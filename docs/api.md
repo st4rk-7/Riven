@@ -3,8 +3,8 @@
 Status: implemented backend contract for RIV-15; frontend and real-browser
 extension integration checks remain pending.
 
-Authentication uses Better Auth 1.7.11 and PostgreSQL. Only the three
-authentication routes described here are exposed; public sign-up is disabled.
+Authentication uses Better Auth 1.7.11 and PostgreSQL. Public sign-up creates a
+new retailer workspace and its first user in one database transaction.
 
 Base path: /api/v1
 Request and response bodies use JSON unless stated otherwise.
@@ -51,6 +51,7 @@ Errors use this shape:
 | 400 | UNSUPPORTED_SOURCE | Source is not supported |
 | 401 | INVALID_CREDENTIALS | Email or password is incorrect |
 | 401 | UNAUTHENTICATED | Missing, invalid or expired session |
+| 409 | ACCOUNT_EXISTS | Sign-up email already has an account |
 | 403 | FORBIDDEN_ORIGIN | Request origin is not allowed |
 | 404 | NOT_FOUND | Requested product or observation is missing or not owned by the retailer |
 | 429 | RATE_LIMITED | Too many sign-in attempts; see Retry-After |
@@ -95,7 +96,31 @@ Use the same credentials error whether or not the email exists.
 Passwords and session tokens are never returned in the JSON response.
 Sign-in permits up to five attempts per client IP in a 60-second window.
 The limiter is process-local; multiple server processes require shared storage.
-Login accepts only email and password. Public registration is not provided.
+Login accepts only email and password.
+
+## Public sign-up
+
+### POST /api/v1/auth/sign-up
+
+Request:
+
+```json
+{
+  "retailerName": "Example Store",
+  "email": "owner@example.com",
+  "password": "<at least 12 characters>"
+}
+```
+
+Success: 201. Creates an empty retailer workspace and its first user, then sets
+an HttpOnly session cookie. The response uses the same `user` and `retailer`
+shape as sign-in. The browser never submits a retailer ID. The sign-up limiter
+allows five attempts per client IP per minute in one server process.
+
+Errors: 400 `INVALID_REQUEST` for invalid fields, 409 `ACCOUNT_EXISTS` for a
+duplicate email, 429 `RATE_LIMITED` with `Retry-After`, and 403
+`FORBIDDEN_ORIGIN` for an untrusted browser origin. A failed database write
+rolls back both the retailer and user.
 
 ## Current session
 
