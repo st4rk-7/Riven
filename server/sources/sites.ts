@@ -12,10 +12,15 @@ export type Site = {
   name: string;
   hosts: string[];
   itemId: Rule[];
+  variantQueryParam?: string;
   productName: Rule[];
   price: PriceRule[];
   availability: Rule[];
   seller: Rule[];
+  shipping?: Rule[];
+  condition?: Rule[];
+  ended?: Rule[];
+  auction?: Rule[];
   // What the extension sends: these sections plus the page's Product JSON-LD, never the header or account area (NFR-12).
   capture: string[];
   // Parts inside those sections that can name the viewer or their address; removed before sending.
@@ -39,7 +44,28 @@ export const AMAZON: Site = {
   blocked: /validateCaptcha|Type the characters you see|Robot Check/i,
 };
 
-export const SITES: Site[] = [AMAZON];
+export const EBAY: Site = {
+  name: "eBay",
+  hosts: ["www.ebay.com", "ebay.com", "www.ebay.co.uk", "ebay.co.uk"],
+  itemId: [{ css: ".ux-layout-section--itemId .ux-textspans--BOLD" }],
+  variantQueryParam: "var",
+  productName: [{ jsonld: "name" }, { css: ".x-item-title__mainTitle" }],
+  // The product offer carries the seller's currency; other prices may be recommendations or conversions.
+  price: [{ jsonld: "offers.price", currency: "offers.priceCurrency" }],
+  availability: [{ jsonld: "offers.availability" }],
+  seller: [{ css: ".x-sellercard-atf__about-seller-item--seller-name .ux-textspans" }],
+  shipping: [{ css: ".ux-labels-values--shipping .ux-labels-values__values-content .ux-textspans--BOLD" }],
+  condition: [{ css: ".x-item-condition-text .ux-textspans" }],
+  // The notice takes precedence over stale Product JSON-LD on an ended listing.
+  ended: [{ css: '[data-testid="x-item-notice"]' }],
+  // An active bid is not a fixed Buy It Now offer, even if Product JSON-LD lists that bid as a price.
+  auction: [{ css: "#bidBtn_btn" }],
+  capture: [".x-evo-atf-right-river", ".ux-labels-values--shipping", ".x-item-condition", ".ux-layout-section--itemId", '[data-testid="x-item-notice"]'],
+  strip: [],
+  blocked: /pardon our interruption|robot check|verify you are human|access denied/i,
+};
+
+export const SITES: Site[] = [AMAZON, EBAY];
 
 export function siteForHost(hostname: string): Site | null {
   return SITES.find((site) => site.hosts.includes(hostname)) ?? null;

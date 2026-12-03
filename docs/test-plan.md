@@ -88,6 +88,8 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 | NFR-03, 08, 09 | — | — | Not built |
 | NFR-10 to 12 | — | — | Not built (site rules, failed-page fixtures, privacy) |
 
+eBay fixture coverage on this branch: `server/sources/extract.test.ts` reads privacy-scrubbed excerpts of saved signed-out Buy It Now, variation and auction pages without network. The auction case checks that a bid is not shown as a fixed offer price; the variation case checks that a numeric `var` URL value makes a separate item key. `server/offer-url.test.ts` checks that the app opens the selected variant. The ended page remains explicitly synthetic; it tests stale-price handling, not live ended-listing markup. `server/auth.integration.test.ts` checks that a saved Buy It Now page reaches the database with seller, shipping cost, currency and condition, and that two eBay variants have separate histories. Obtain and review a real ended page through the approved extension route before claiming that live layout works.
+
 `seed.integration` needs `RIVEN_SEED_PASSWORD` and is skipped in CI; it runs locally.
 
 ## 8. Planned tests

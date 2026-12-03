@@ -4,8 +4,8 @@
 
 export type MatchStatus = "confirmed" | "unverified" | "mismatch";
 
-export type RetailerProduct = { name: string; brand?: string | null; asin?: string | null };
-export type OfferForMatching = { productName: string; asin?: string | null };
+export type RetailerProduct = { name: string; brand?: string | null; itemId?: string | null };
+export type OfferForMatching = { productName: string; itemId?: string | null; source?: string };
 
 const SIMILAR_TITLE = 0.5;
 
@@ -46,9 +46,11 @@ export function titleSimilarity(a: string, b: string): number {
 }
 
 export function matchOffer(product: RetailerProduct, offer: OfferForMatching): MatchStatus {
-  // 1. Same identifier confirms; a different identifier rules it out.
-  if (product.asin && offer.asin) {
-    return product.asin === offer.asin ? "confirmed" : "mismatch";
+  // Product IDs currently come from Amazon or manual entry without a marketplace.
+  // An eBay ID cannot safely confirm or rule out a product until product source is stored.
+  if (product.itemId && offer.itemId && /^[A-Z0-9]{10}$/.test(product.itemId)
+      && (!offer.source || offer.source.startsWith("Amazon "))) {
+    return product.itemId === offer.itemId ? "confirmed" : "mismatch";
   }
 
   // 2. Conflicting model number or pack size rules it out.

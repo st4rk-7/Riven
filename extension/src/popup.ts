@@ -21,7 +21,10 @@ function render(offer: SavedOffer) {
       <dt>Price</dt><dd>${escape(price)}</dd>
       <dt>Stock</dt><dd>${stock}</dd>
       <dt>Seller</dt><dd>${escape(offer.seller ?? "Unknown")}</dd>
-      <dt>Item</dt><dd>${escape(offer.asin)}</dd>
+      <dt>Shipping</dt><dd>${escape(offer.shippingCost === null ? "Shipping cost unknown" : `${offer.shippingCost} ${offer.shippingCurrency ?? ""}`)}</dd>
+      <dt>Condition</dt><dd>${escape(offer.condition ?? "Condition unknown")}</dd>
+      <dt>Item</dt><dd>${escape(offer.itemId)}</dd>
+      <dt>Source</dt><dd>${escape(offer.source)}</dd>
     </dl>
     <p class="ok">Saved to Riven at ${new Date(offer.observedAt).toLocaleTimeString()}</p>`);
 }
@@ -34,7 +37,7 @@ async function main() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const site = siteForPage(tab?.url);
   if (!tab?.id || !site) {
-    show('<p class="muted">Open an Amazon product page, then click Riven again.</p>');
+    show('<p class="muted">Open a supported Amazon or eBay item page, then click Riven again.</p>');
     return;
   }
 

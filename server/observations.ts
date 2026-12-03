@@ -39,7 +39,7 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
       return reply.code(400).send({ code: "INVALID_OFFER", message });
     }
     if (!sourceOf(parsed.data.pageUrl)) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only Amazon pages are accepted." });
+      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
     }
     return reply.code(201).send(await saveExtensionOffer(retailerId, parsed.data, null));
   });
@@ -70,12 +70,12 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
     const source = sourceOf(pageUrl);
     const site = siteForHost(new URL(pageUrl).hostname);
     if (!source || !site) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only Amazon pages are accepted." });
+      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
     }
     let offer: ExtensionOffer;
     let rules: MatchedRules;
     try {
-      const extracted = extractOffer(html, site);
+      const extracted = extractOffer(html, site, pageUrl);
       rules = extracted.rules;
       const checked = ExtensionOfferSchema.safeParse({ pageUrl, ...extracted.offer });
       if (!checked.success) throw new Error(checked.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
@@ -89,8 +89,9 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
   });
 
   app.get("/api/v1/observations", async (request) => {
-    const { rows } = await database.query(`SELECT id, product_id AS "productId", asin,
-      product_name AS "productName", price, currency, availability, seller, source,
+    const { rows } = await database.query(`SELECT id, product_id AS "productId", item_id AS "itemId",
+      product_name AS "productName", price, currency, availability, seller,
+      shipping_cost AS "shippingCost", shipping_currency AS "shippingCurrency", item_condition AS "condition", source,
       observed_at AS "observedAt", match_status AS "matchStatus", collected_via AS "collectedVia"
       FROM observations WHERE retailer_id = $1 ORDER BY observed_at DESC, id`, [request.identity!.retailer.id]);
     return rows;
@@ -103,7 +104,7 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
     }
     const source = sourceOf(parsed.data.pageUrl);
     if (!source) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only Amazon pages are accepted." });
+      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
     }
     const attempt = await recordAttempt(request.identity!.retailer.id,
       { productId: null, source, status: parsed.data.status, reason: parsed.data.reason });
@@ -143,7 +144,9 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
     }
     const { rows } = await database.query(
       `UPDATE observations SET match_status = $1 WHERE id = $2 AND retailer_id = $3
-       RETURNING id, product_id AS "productId", asin, product_name AS "productName", price, currency, availability, seller, source, observed_at AS "observedAt", match_status AS "matchStatus", collected_via AS "collectedVia"`,
+       RETURNING id, product_id AS "productId", item_id AS "itemId", product_name AS "productName", price, currency, availability, seller,
+         shipping_cost AS "shippingCost", shipping_currency AS "shippingCurrency", item_condition AS "condition", source,
+         observed_at AS "observedAt", match_status AS "matchStatus", collected_via AS "collectedVia"`,
       [matchStatus, id, retailerId],
     );
     if (rows.length === 0) {

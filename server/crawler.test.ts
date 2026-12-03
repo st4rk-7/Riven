@@ -31,11 +31,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
     // Seed test retailers and products
     await database.query("INSERT INTO retailers (id, name) VALUES ($1, 'Store A'), ($2, 'Store B')", [retailerA, retailerB]);
     await database.query(
-      "INSERT INTO products (id, retailer_id, name, asin) VALUES ($1, $2, 'Billion-Dollar Ransom', '1529922607')",
+      "INSERT INTO products (id, retailer_id, name, item_id) VALUES ($1, $2, 'Billion-Dollar Ransom', '1529922607')",
       [productA, retailerA],
     );
     await database.query(
-      "INSERT INTO products (id, retailer_id, name, asin) VALUES ($1, $2, 'Blocked Book', 'B000000002')",
+      "INSERT INTO products (id, retailer_id, name, item_id) VALUES ($1, $2, 'Blocked Book', 'B000000002')",
       [productB, retailerB],
     );
 
@@ -65,7 +65,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
   it("crawls an Amazon offer, stores observation as crawler-sourced, and records ok attempt", async () => {
     const res = await crawlListing(
       database,
-      { retailerId: retailerA, productId: productA, source: "Amazon UK", asin: "1529922607" },
+      { retailerId: retailerA, productId: productA, source: "Amazon UK", itemId: "1529922607" },
       {
         baseUrl: `http://127.0.0.1:${mockPort}/dp`,
         allowedHosts: ["127.0.0.1"],
@@ -100,7 +100,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
     // 1. Manually add an existing observation for productB
     const obsId = randomUUID();
     await database.query(
-      `INSERT INTO observations (id, retailer_id, product_id, asin, product_name, source, price, currency, availability, match_status, collected_via)
+      `INSERT INTO observations (id, retailer_id, product_id, item_id, product_name, source, price, currency, availability, match_status, collected_via)
        VALUES ($1, $2, $3, 'B000000002', 'Blocked Book', 'Amazon UK', '19.99', 'GBP', 'in_stock', 'confirmed', 'extension')`,
       [obsId, retailerB, productB],
     );
@@ -108,7 +108,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
     // 2. Run crawler against the product that returns 503
     const res = await crawlListing(
       database,
-      { retailerId: retailerB, productId: productB, source: "Amazon UK", asin: "B000000002" },
+      { retailerId: retailerB, productId: productB, source: "Amazon UK", itemId: "B000000002" },
       {
         baseUrl: `http://127.0.0.1:${mockPort}/dp`,
         allowedHosts: ["127.0.0.1"],
@@ -138,15 +138,42 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
   });
 
   it("crawlRetailerProducts isolates crawls to the target retailer", async () => {
-    const summary = await crawlRetailerProducts(database, retailerA, {
-      host: "www.amazon.co.uk",
-      baseUrl: `http://127.0.0.1:${mockPort}/dp`,
-      allowedHosts: ["127.0.0.1"],
-      timeoutSecs: 5,
-    });
-    // Store A has 1 product
-    expect(summary.total).toBe(1);
-    expect(summary.ok).toBe(1);
+    const ebayObservation = randomUUID();
+    await database.query(
+      `INSERT INTO observations (id, retailer_id, product_id, item_id, product_name, source, availability, match_status, collected_via)
+       VALUES ($1, $2, $3, '123456789012', 'eBay listing', 'eBay US', 'unknown', 'unverified', 'extension')`,
+      [ebayObservation, retailerA, productA],
+    );
+    try {
+      const summary = await crawlRetailerProducts(database, retailerA, {
+        host: "www.amazon.co.uk",
+        baseUrl: `http://127.0.0.1:${mockPort}/dp`,
+        allowedHosts: ["127.0.0.1"],
+        timeoutSecs: 5,
+      });
+      // eBay is collected by the extension; the server crawler only rechecks Amazon.
+      expect(summary.total).toBe(1);
+      expect(summary.ok).toBe(1);
+    } finally {
+      await database.query("DELETE FROM observations WHERE id = $1", [ebayObservation]);
+    }
+  });
+
+  it("does not send a product's eBay item ID to the Amazon crawler", async () => {
+    const ebayProduct = randomUUID();
+    await database.query("INSERT INTO products (id, retailer_id, name, item_id) VALUES ($1, $2, 'eBay phone', '389832446625')",
+      [ebayProduct, retailerA]);
+    try {
+      const summary = await crawlRetailerProducts(database, retailerA, {
+        host: "www.amazon.co.uk", baseUrl: `http://127.0.0.1:${mockPort}/dp`,
+        allowedHosts: ["127.0.0.1"], timeoutSecs: 5,
+      });
+      expect(summary.total).toBe(1);
+    } finally {
+      await database.query("DELETE FROM attempts WHERE product_id = $1", [ebayProduct]);
+      await database.query("DELETE FROM observations WHERE product_id = $1", [ebayProduct]);
+      await database.query("DELETE FROM products WHERE id = $1", [ebayProduct]);
+    }
   });
 
   it("updates a discovered listing from both channels onto one product", async () => {
@@ -156,7 +183,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
     // The product's own title shares nothing with the listing, so only the tracked-listing rule can link them.
     await database.query("INSERT INTO products (id, retailer_id, name) VALUES ($1, $2, 'Thriller paperback')", [product, retailer]);
     await database.query(
-      `INSERT INTO observations (id, retailer_id, product_id, asin, product_name, source, availability, match_status, collected_via)
+      `INSERT INTO observations (id, retailer_id, product_id, item_id, product_name, source, availability, match_status, collected_via)
         VALUES ($1, $2, $3, '1529922607', 'Billion-Dollar Ransom', 'Amazon UK', 'unknown', 'confirmed', 'crawler')`,
       [randomUUID(), retailer, product],
     );
@@ -168,7 +195,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
 
       const connection = await database.connect();
       try {
-        await saveObservation(connection, retailer, { asin: "1529922607", productName: "Billion-Dollar Ransom",
+        await saveObservation(connection, retailer, { itemId: "1529922607", productName: "Billion-Dollar Ransom",
           price: "17.50", currency: "GBP", availability: "in_stock", seller: "Book Shop Ltd" }, "Amazon UK", "extension");
       } finally { connection.release(); }
 
@@ -191,7 +218,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
   it("updates an unverified observation match status on retailer decision", async () => {
     const obsId = randomUUID();
     await database.query(
-      `INSERT INTO observations (id, retailer_id, product_id, asin, product_name, source, price, currency, availability, match_status, collected_via)
+      `INSERT INTO observations (id, retailer_id, product_id, item_id, product_name, source, price, currency, availability, match_status, collected_via)
        VALUES ($1, $2, $3, 'B099999999', 'Candidate Mouse', 'Amazon SG', '29.99', 'SGD', 'in_stock', 'unverified', 'crawler')`,
       [obsId, retailerA, productA],
     );

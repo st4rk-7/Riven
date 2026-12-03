@@ -1,4 +1,4 @@
-import type { ApiObservation, ApiProduct } from "./riven-api";
+import type { ApiObservation, ApiProduct } from "./riven-api.js";
 
 export type Availability = ApiObservation["availability"];
 export type MatchStatus = ApiObservation["matchStatus"];
@@ -15,6 +15,9 @@ export type Offer = {
   source: string;
   price: string | null;
   currency: string | null;
+  shippingCost: string | null;
+  shippingCurrency: string | null;
+  condition: string | null;
   availability: Availability;
   matchStatus: MatchStatus;
   observedAt: string;
@@ -41,18 +44,22 @@ const AMAZON_HOSTS: Record<string, string> = {
   "Amazon SG": "www.amazon.sg",
 };
 
-export function offerUrl(source: string, asin: string): string | null {
+export function offerUrl(source: string, itemId: string): string | null {
   const host = AMAZON_HOSTS[source];
-  return host && /^[A-Z0-9]{10}$/.test(asin) ? `https://${host}/dp/${asin}` : null;
+  if (host && /^[A-Z0-9]{10}$/.test(itemId)) return `https://${host}/dp/${itemId}`;
+  const ebayHost = source === "eBay US" ? "www.ebay.com" : source === "eBay UK" ? "www.ebay.co.uk" : null;
+  const ebayId = /^(\d{12})(?::(\d{1,20}))?$/.exec(itemId);
+  if (ebayHost && ebayId) return `https://${ebayHost}/itm/${ebayId[1]}${ebayId[2] ? `?var=${ebayId[2]}` : ""}`;
+  return null;
 }
 
 // Observations arrive newest first; the first one per listing is its current offer.
-// A listing is one Amazon page (source + ASIN); its seller can change between observations.
+// A listing is one source and item ID; its seller can change between observations.
 export function buildCatalog(products: ApiProduct[], observations: ApiObservation[]): Product[] {
   const offersByProduct = new Map<string, Map<string, Offer>>();
   for (const o of observations) {
     const productKey = o.productId ?? UNLINKED_ID;
-    const listingKey = `${o.source}|${o.asin}`;
+    const listingKey = `${o.source}|${o.itemId}`;
     const listings = offersByProduct.get(productKey) ?? new Map<string, Offer>();
     offersByProduct.set(productKey, listings);
     const point = { observedAt: o.observedAt, price: o.price === null ? null : Number(o.price) };
@@ -66,10 +73,13 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
       id: o.id,
       seller: o.seller ?? "Unknown seller",
       productName: o.productName,
-      url: offerUrl(o.source, o.asin),
+      url: offerUrl(o.source, o.itemId),
       source: o.source,
       price: o.price,
       currency: o.currency,
+      shippingCost: o.shippingCost,
+      shippingCurrency: o.shippingCurrency,
+      condition: o.condition,
       availability: o.availability,
       matchStatus: o.matchStatus,
       observedAt: o.observedAt,
