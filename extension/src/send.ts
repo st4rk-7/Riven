@@ -11,7 +11,11 @@ export type SavedOffer = {
   currency: string | null;
   availability: "in_stock" | "out_of_stock" | "unknown";
   seller: string | null;
-  asin: string;
+  shippingCost: string | null;
+  shippingCurrency: string | null;
+  condition: string | null;
+  itemId: string;
+  source: string;
   observedAt: string;
 };
 

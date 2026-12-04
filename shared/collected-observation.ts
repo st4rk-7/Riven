@@ -4,7 +4,7 @@ import { z } from "zod";
 export const ExtensionOfferSchema = z
   .object({
     pageUrl: z.url(),
-    asin: z.string().regex(/^[A-Z0-9]{10}$/),
+    itemId: z.string().regex(/^[A-Za-z0-9:_-]{1,64}$/),
     productName: z.string().trim().min(1).max(500),
     price: z
       .string()
@@ -16,10 +16,17 @@ export const ExtensionOfferSchema = z
       .nullable(),
     availability: z.enum(["in_stock", "out_of_stock", "unknown"]),
     seller: z.string().trim().max(200).nullable(),
+    shippingCost: z.string().regex(/^\d+\.\d{2}$/).nullable().default(null),
+    shippingCurrency: z.string().regex(/^[A-Z]{3}$/).nullable().default(null),
+    condition: z.string().trim().min(1).max(80).nullable().default(null),
   })
   .refine((offer) => offer.price === null || offer.currency !== null, {
     message: "A price needs a currency.",
     path: ["currency"],
+  })
+  .refine((offer) => offer.shippingCost === null || offer.shippingCurrency !== null, {
+    message: "A shipping cost needs a currency.",
+    path: ["shippingCurrency"],
   });
 
 export type ExtensionOffer = z.infer<typeof ExtensionOfferSchema>;
@@ -35,12 +42,15 @@ export type CollectedObservation = {
   id: string;
   // The retailer product this offer was linked to; null when none matched.
   productId: string | null;
-  asin: string;
+  itemId: string;
   productName: string;
   price: string | null;
   currency: string | null;
   availability: "in_stock" | "out_of_stock" | "unknown";
   seller: string | null;
+  shippingCost: string | null;
+  shippingCurrency: string | null;
+  condition: string | null;
   source: string;
   observedAt: string;
   matchStatus: "confirmed" | "unverified" | "mismatch";

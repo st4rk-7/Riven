@@ -4,8 +4,8 @@
 
 export type MatchStatus = "confirmed" | "unverified" | "mismatch";
 
-export type RetailerProduct = { name: string; brand?: string | null; asin?: string | null };
-export type OfferForMatching = { productName: string; asin?: string | null };
+export type RetailerProduct = { name: string; brand?: string | null; itemId?: string | null };
+export type OfferForMatching = { productName: string; itemId?: string | null; source?: string };
 
 const SIMILAR_TITLE = 0.5;
 
@@ -25,13 +25,14 @@ export function modelTokens(text: string): Set<string> {
   return new Set(words(text).filter((w) => /[a-z]/.test(w) && /\d/.test(w) && !UNIT.test(w)));
 }
 
-// "2-pack", "pack of 3", "twin pack" -> 2, 3, 2. A single item is 1.
+// "2-pack", "pack of 3", "twin pack", "x 4" -> 2, 3, 2, 4. A single item is 1.
+// "1920 x 1080" or "70 x 140 cm" is a dimension: an "x" right after a number is not a count.
 export function packSize(text: string): number {
   const t = text.toLowerCase();
   const n =
     /(\d+)\s*-?\s*pack\b/.exec(t)?.[1] ??
     /pack\s+of\s+(\d+)/.exec(t)?.[1] ??
-    /\bx\s?(\d+)\b/.exec(t)?.[1];
+    /(?<!\d\s*)\bx\s?(\d+)\b/.exec(t)?.[1];
   if (n) return Number(n);
   return /\btwin\s*pack\b/.test(t) ? 2 : 1;
 }
@@ -45,9 +46,11 @@ export function titleSimilarity(a: string, b: string): number {
 }
 
 export function matchOffer(product: RetailerProduct, offer: OfferForMatching): MatchStatus {
-  // 1. Same identifier confirms; a different identifier rules it out.
-  if (product.asin && offer.asin) {
-    return product.asin === offer.asin ? "confirmed" : "mismatch";
+  // Product IDs currently come from Amazon or manual entry without a marketplace.
+  // An eBay ID cannot safely confirm or rule out a product until product source is stored.
+  if (product.itemId && offer.itemId && /^[A-Z0-9]{10}$/.test(product.itemId)
+      && (!offer.source || offer.source.startsWith("Amazon "))) {
+    return product.itemId === offer.itemId ? "confirmed" : "mismatch";
   }
 
   // 2. Conflicting model number or pack size rules it out.
@@ -61,8 +64,12 @@ export function matchOffer(product: RetailerProduct, offer: OfferForMatching): M
   }
 
   // 3. A similar title is only a candidate.
-  const name = product.brand ? `${product.brand} ${product.name}` : product.name;
-  return titleSimilarity(name, offer.productName) >= SIMILAR_TITLE ? "unverified" : "mismatch";
+  return titleSimilarity(fullName(product), offer.productName) >= SIMILAR_TITLE ? "unverified" : "mismatch";
+}
+
+// Offer titles usually start with the brand, so the retailer's brand joins the name for title comparison.
+function fullName(product: RetailerProduct): string {
+  return product.brand ? `${product.brand} ${product.name}` : product.name;
 }
 
 // Links an offer to the retailer product it matches best: a confirmed match wins,
@@ -73,7 +80,7 @@ export function linkOffer<P extends RetailerProduct>(
 ): { product: P; status: MatchStatus } | null {
   const confirmed = products.find((p) => matchOffer(p, offer) === "confirmed");
   if (confirmed) return { product: confirmed, status: "confirmed" };
-  const score = (p: P) => titleSimilarity(p.brand ? `${p.brand} ${p.name}` : p.name, offer.productName);
+  const score = (p: P) => titleSimilarity(fullName(p), offer.productName);
   const best = products.filter((p) => matchOffer(p, offer) === "unverified").sort((a, b) => score(b) - score(a))[0];
   return best ? { product: best, status: "unverified" } : null;
 }

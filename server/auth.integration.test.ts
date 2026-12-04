@@ -10,7 +10,7 @@ import { migrate } from "../scripts/migrate.mjs";
 const config = { secret: "Riven-integration-only-secret-12345678901234567890",
   baseURL: "http://127.0.0.1:3000", webOrigin: "http://127.0.0.1:5173",
   extensionOrigin: `chrome-extension://${"a".repeat(32)}` };
-const offer = { pageUrl: "https://www.amazon.co.uk/dp/1529922607", asin: "1529922607",
+const offer = { pageUrl: "https://www.amazon.co.uk/dp/1529922607", itemId: "1529922607",
   productName: "Billion-Dollar Ransom", price: "18.01", currency: "GBP", availability: "in_stock", seller: "Amazon" };
 const a = { retailer: randomUUID(), user: randomUUID(), product: randomUUID(), email: `${randomUUID()}@example.test` };
 const b = { retailer: randomUUID(), user: randomUUID(), product: randomUUID(), email: `${randomUUID()}@example.test` };
@@ -46,8 +46,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
         VALUES ($1, 'Test user', $2, true, $3)`, [account.user, account.email, account.retailer]);
       await database.query(`INSERT INTO "account" (id, "accountId", "providerId", "userId", password, "updatedAt")
         VALUES ($1, $2, 'credential', $2, $3, now())`, [randomUUID(), account.user, hash]);
-      await database.query("INSERT INTO products (id, retailer_id, name, asin) VALUES ($1, $2, $3, $4)",
-        [account.product, account.retailer, account === a ? offer.productName : "Other product", account === a ? offer.asin : "B000000001"]);
+      await database.query("INSERT INTO products (id, retailer_id, name, item_id) VALUES ($1, $2, $3, $4)",
+        [account.product, account.retailer, account === a ? offer.productName : "Other product", account === a ? offer.itemId : "B000000001"]);
     }
     app = buildApp({ logger: false, database, authentication: config });
     await app.ready();
@@ -77,11 +77,67 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     }
     expect((await app.inject({ method: "POST", url: "/api/v1/auth/sign-in", headers: headers(), payload: {} })).statusCode).toBe(400);
   });
+  test("public sign-up creates an isolated retailer and a usable session", async () => {
+    const email = `${randomUUID()}@example.test`;
+    const signup = () => app.inject({ method: "POST", url: "/api/v1/auth/sign-up", headers: headers(), remoteAddress: "127.0.5.1",
+      payload: { retailerName: "New store", email, password } });
+    const created = await signup();
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ user: { name: "New store" }, retailer: { name: "New store" } });
+    const cookie = String(created.headers["set-cookie"]).split(";")[0];
+    const own = await app.inject({ url: "/api/v1/products", headers: headers(cookie) });
+    expect(own.statusCode).toBe(200);
+    expect(own.json().products).toEqual([]);
+    const other = await app.inject({ url: "/api/v1/products", headers: headers(await login(a)) });
+    expect(other.json().products.some((row: { id: string }) => row.id === a.product)).toBe(true);
+    expect((await signup()).statusCode).toBe(409);
+    await database.query("DELETE FROM retailers WHERE id = $1", [created.json().retailer.id]);
+  });
+  test("sign-up rejects malformed input, cross-site requests and excessive attempts", async () => {
+    const request = (payload: Record<string, string>, remoteAddress: string, origin = config.webOrigin) => app.inject({
+      method: "POST", url: "/api/v1/auth/sign-up", remoteAddress, headers: { origin }, payload,
+    });
+    expect((await request({ retailerName: "Store", email: "bad", password }, "127.0.5.2")).statusCode).toBe(400);
+    expect((await request({ retailerName: "Store", email: "new@example.test", password }, "127.0.5.3", "https://untrusted.example")).statusCode).toBe(403);
+    for (let i = 0; i < 5; i++) await request({}, "127.0.5.4");
+    const limited = await request({}, "127.0.5.4");
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBeDefined();
+  });
   test("isolates products and ignores a client-supplied retailer identity", async () => {
     const cookie = await login();
     const response = await app.inject({ url: `/api/v1/products?retailerId=${b.retailer}`, headers: { ...headers(cookie), "x-retailer-id": b.retailer } });
     expect(response.json().products.map((p: { id: string }) => p.id)).toEqual([a.product]);
     expect((await app.inject({ url: "/api/v1/auth/me", headers: headers(cookie) })).json().retailer.id).toBe(a.retailer);
+  });
+  test("lets only the owner schedule or pause a product", async () => {
+  const owner = await login(a);
+  const other = await login(b);
+  const update = (checkEveryHours: number | null, cookie?: string) =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/v1/products/${a.product}/schedule`,
+        headers: headers(cookie),
+        payload: { checkEveryHours },
+      });
+
+    expect((await update(12)).statusCode).toBe(401);
+    expect((await update(12, other)).statusCode).toBe(404);
+    expect((await update(3, owner)).statusCode).toBe(400);
+
+    const scheduled = await update(12, owner);
+    expect(scheduled.statusCode).toBe(200);
+    expect(scheduled.json()).toMatchObject({
+      checkEveryHours: 12,
+      nextCheckAt: expect.any(String),
+    });
+
+    const paused = await update(null, owner);
+    expect(paused.statusCode).toBe(200);
+    expect(paused.json()).toEqual({
+      checkEveryHours: null,
+      nextCheckAt: null,
+    });
   });
   test("persists observations, scopes matching and records supported-source sends", async () => {
     const cookie = await login();
@@ -130,11 +186,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const cookie = await login();
     const asin = "B0COMPET01";
     // A discovered competitor the retailer has already confirmed; its ASIN differs from the product's own.
-    await database.query(`INSERT INTO observations (id, retailer_id, product_id, asin, product_name, source, availability, match_status, collected_via)
+    await database.query(`INSERT INTO observations (id, retailer_id, product_id, item_id, product_name, source, availability, match_status, collected_via)
       VALUES ($1, $2, $3, $4, 'Billion-Dollar Ransom hardback', 'Amazon UK', 'unknown', 'confirmed', 'crawler')`,
     [randomUUID(), a.retailer, a.product, asin]);
     const sent = await app.inject({ method: "POST", url: "/api/v1/observations", headers: headers(cookie),
-      payload: { ...offer, pageUrl: `https://www.amazon.co.uk/dp/${asin}`, asin, seller: "Book Shop Ltd" } });
+      payload: { ...offer, pageUrl: `https://www.amazon.co.uk/dp/${asin}`, itemId: asin, seller: "Book Shop Ltd" } });
     expect(sent.statusCode).toBe(201);
     expect(sent.json()).toMatchObject({ productId: a.product, matchStatus: "confirmed", seller: "Book Shop Ltd", price: "18.01" });
   });
@@ -156,6 +212,41 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const other = await app.inject({ method: "POST", url: "/api/v1/pages", headers: headers(cookie),
       payload: { pageUrl: "https://example.com/item", html } });
     expect(other.json().code).toBe("UNSUPPORTED_SOURCE");
+  });
+
+  test("saves an eBay page from the extension as an unverified offer", async () => {
+    const cookie = await login();
+    const html = readFileSync(new URL("./sources/fixtures/ebay-buy-it-now.html", import.meta.url), "utf8");
+    const sent = await app.inject({ method: "POST", url: "/api/v1/pages", headers: headers(cookie), payload: {
+      pageUrl: "https://www.ebay.com/itm/327469082563", html,
+    } });
+    expect(sent.statusCode).toBe(201);
+    expect(sent.json()).toMatchObject({ itemId: "327469082563", source: "eBay US", price: "925.00",
+      currency: "USD", availability: "in_stock", seller: "reddog-2014", matchStatus: "unverified",
+      shippingCost: "40.78", shippingCurrency: "USD", condition: "Open box" });
+    const { rows: [saved] } = await database.query(
+      "SELECT item_id, source, shipping_cost, shipping_currency, item_condition, parse_rules FROM observations WHERE id = $1 AND retailer_id = $2",
+      [sent.json().id, a.retailer],
+    );
+    expect(saved).toMatchObject({ item_id: "327469082563", source: "eBay US",
+      shipping_cost: "40.78", shipping_currency: "USD", item_condition: "Open box" });
+    expect(saved.parse_rules).toMatchObject({ itemId: expect.any(String), shipping: expect.any(String), condition: expect.any(String) });
+  });
+
+  test("keeps two eBay variants as separate item histories", async () => {
+    const cookie = await login();
+    const html = readFileSync(new URL("./sources/fixtures/ebay-variation.html", import.meta.url), "utf8");
+    const send = (variant: string) => app.inject({ method: "POST", url: "/api/v1/pages", headers: headers(cookie),
+      payload: { pageUrl: `https://www.ebay.com/itm/389832446625?var=${variant}`, html } });
+    const first = await send("123456789012");
+    const second = await send("123456789013");
+    expect(first.statusCode).toBe(201);
+    expect(second.statusCode).toBe(201);
+    expect(first.json().itemId).toBe("389832446625:123456789012");
+    expect(second.json().itemId).toBe("389832446625:123456789013");
+    const { rows } = await database.query("SELECT item_id FROM observations WHERE id = ANY($1::text[]) ORDER BY item_id",
+      [[first.json().id, second.json().id]]);
+    expect(rows.map((row) => row.item_id)).toEqual(["389832446625:123456789012", "389832446625:123456789013"]);
   });
 
   test("rolls back the observation when its success-attempt write fails", async () => {
@@ -202,7 +293,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const rows = [["B0KETTLE01", 1], ["B0KETTLE01", 2], ["B0KETTLE02", 1]] as const;
     const ids = rows.map(() => randomUUID());
     for (const [i, [asin]] of rows.entries()) {
-      await database.query(`INSERT INTO observations (id, retailer_id, product_id, asin, product_name, source, availability, collected_via)
+      await database.query(`INSERT INTO observations (id, retailer_id, product_id, item_id, product_name, source, availability, collected_via)
         VALUES ($1, $2, $3, $4, 'Kettle', 'Amazon UK', 'unknown', 'extension')`, [ids[i], a.retailer, product, asin]);
     }
     const remaining = async () => (await database.query("SELECT id FROM observations WHERE product_id = $1 ORDER BY id", [product])).rows.map((r) => r.id);

@@ -6,7 +6,12 @@ import { Field, FieldLabel } from "@coss/ui/components/field";
 import { Input } from "@coss/ui/components/input";
 
 // onSignIn resolves to an error message, or null when signed in.
-export function SignIn({ onSignIn }: { onSignIn: (email: string, password: string) => Promise<string | null> }) {
+export function SignIn({ onSignIn, onSignUp }: {
+  onSignIn: (email: string, password: string) => Promise<string | null>;
+  onSignUp: (retailerName: string, email: string, password: string) => Promise<string | null>;
+}) {
+  const [registering, setRegistering] = useState(false);
+  const [retailerName, setRetailerName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -21,8 +26,8 @@ export function SignIn({ onSignIn }: { onSignIn: (email: string, password: strin
 
       <Card className="w-full max-w-md rounded-[24px] border border-black/10 bg-white shadow-none">
         <CardHeader>
-          <CardTitle>Welcome back</CardTitle>
-          <CardDescription>Sign in to see your competitor offers.</CardDescription>
+          <CardTitle>{registering ? "Create your workspace" : "Welcome back"}</CardTitle>
+          <CardDescription>{registering ? "Start tracking offers in your own workspace." : "Sign in to see your competitor offers."}</CardDescription>
         </CardHeader>
         <CardPanel>
           <form
@@ -30,7 +35,9 @@ export function SignIn({ onSignIn }: { onSignIn: (email: string, password: strin
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
-              const message = await onSignIn(email.trim(), password);
+              const message = registering
+                ? await onSignUp(retailerName.trim(), email.trim(), password)
+                : await onSignIn(email.trim(), password);
               // On success this screen unmounts, so only update state on failure.
               if (message) {
                 setError(message);
@@ -38,6 +45,12 @@ export function SignIn({ onSignIn }: { onSignIn: (email: string, password: strin
               }
             }}
           >
+            {registering && <Field>
+              <FieldLabel>Store name</FieldLabel>
+              <Input type="text" size="lg" className="rounded-xl border-black/10 bg-white shadow-none"
+                autoComplete="organization" required value={retailerName} maxLength={200}
+                onChange={(e) => setRetailerName(e.target.value)} />
+            </Field>}
             <Field>
               <FieldLabel>Email</FieldLabel>
               <Input 
@@ -54,8 +67,10 @@ export function SignIn({ onSignIn }: { onSignIn: (email: string, password: strin
                 type="password"
                 size="lg"
                 className="rounded-xl border-black/10 bg-white shadow-none"
-                autoComplete="current-password"
+                autoComplete={registering ? "new-password" : "current-password"}
                 required
+                minLength={registering ? 12 : undefined}
+                maxLength={128}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
@@ -70,13 +85,16 @@ export function SignIn({ onSignIn }: { onSignIn: (email: string, password: strin
               className="h-11 w-full rounded-xl font-semibold tracking-[-0.03em] shadow-none transition-colors"
               disabled={busy}
             >
-              {busy ? "Signing in…" : "Sign in"}
+              {busy ? (registering ? "Creating account…" : "Signing in…") : (registering ? "Create account" : "Sign in")}
             </Button>
           </form>
         </CardPanel>
       </Card>
 
-      <p className="max-w-sm text-center text-muted-foreground text-sm">Accounts are created by the Riven team. There is no public sign-up.</p>
+      <button type="button" className="text-sm font-medium text-[var(--riven-blue-deep)] underline"
+        onClick={() => { setRegistering(!registering); setError(null); setPassword(""); }}>
+        {registering ? "Already have an account? Sign in" : "New to Riven? Create an account"}
+      </button>
     </div>
   );
 }

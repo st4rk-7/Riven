@@ -72,7 +72,7 @@ export async function discoverProductCompetitors(
   host: string = defaultAmazonHost(),
 ): Promise<number> {
   const { rows: products } = await database.query<{ id: string; name: string; brand: string; asin: string | null }>(
-    "SELECT id, name, brand, asin FROM products WHERE id = $1 AND retailer_id = $2",
+    'SELECT id, name, brand, item_id AS asin FROM products WHERE id = $1 AND retailer_id = $2',
     [productId, retailerId],
   );
   if (products.length === 0) return 0;
@@ -92,7 +92,7 @@ export async function discoverProductCompetitors(
     // Locking the product serialises concurrent discovery so the cap holds.
     await connection.query("SELECT 1 FROM products WHERE id = $1 FOR UPDATE", [target.id]);
     const { rows: listed } = await connection.query<{ asin: string }>(
-      "SELECT DISTINCT asin FROM observations WHERE retailer_id = $1 AND product_id = $2",
+      'SELECT DISTINCT item_id AS asin FROM observations WHERE retailer_id = $1 AND product_id = $2',
       [retailerId, target.id],
     );
     const known = new Set(listed.map((row) => row.asin));
@@ -109,7 +109,7 @@ export async function discoverProductCompetitors(
 
       await connection.query(
         `INSERT INTO observations
-          (id, retailer_id, product_id, asin, product_name, price, currency, availability, seller, source, observed_at, match_status, collected_via)
+          (id, retailer_id, product_id, item_id, product_name, price, currency, availability, seller, source, observed_at, match_status, collected_via)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'crawler')`,
         [
           id,

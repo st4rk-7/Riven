@@ -51,7 +51,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("discoverProductCompetitors", ()
     await migrate(process.env.TEST_DATABASE_URL);
     await database.query("INSERT INTO retailers (id, name) VALUES ($1, 'Kettle Shop')", [retailer]);
     await database.query(
-      `INSERT INTO products (id, retailer_id, name, brand, asin) VALUES
+      `INSERT INTO products (id, retailer_id, name, brand, item_id) VALUES
         ($1, $3, 'Brushed Stainless Steel Electric Kettle 1.7L', 'Russell Hobbs', 'B00FQJGRX4'),
         ($2, $3, 'M185 Wireless Mouse', 'Logitech', NULL)`,
       [kettle, mouse, retailer],
@@ -66,7 +66,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("discoverProductCompetitors", ()
   });
 
   const listings = async (productId: string) =>
-    (await database.query("SELECT asin, seller, match_status FROM observations WHERE product_id = $1 ORDER BY asin", [productId])).rows;
+    (await database.query("SELECT item_id AS asin, seller, match_status FROM observations WHERE product_id = $1 ORDER BY item_id", [productId])).rows;
 
   it("adds relevant results once, confirms the same ASIN and leaves the seller empty", async () => {
     const added = await discoverProductCompetitors(database, retailer, kettle, "www.amazon.co.uk");
@@ -83,7 +83,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("discoverProductCompetitors", ()
     await database.query("INSERT INTO products (id, retailer_id, name, brand) VALUES ($1, $2, 'Stainless Steel Electric Kettle 1.7L', 'Russell Hobbs')", [full, retailer]);
     for (const asin of ["A000000001", "A000000002", "A000000003", "A000000004", "A000000005"]) {
       await database.query(
-        `INSERT INTO observations (id, retailer_id, product_id, asin, product_name, source, availability, collected_via)
+        `INSERT INTO observations (id, retailer_id, product_id, item_id, product_name, source, availability, collected_via)
           VALUES ($1, $2, $3, $4, 'Russell Hobbs Kettle', 'Amazon UK', 'unknown', 'extension')`,
         [randomUUID(), retailer, full, asin],
       );

@@ -1,24 +1,43 @@
 # EC4206 Role A Ledger
 
 Owner: Ilmam
-Updated: 20 November 2026 (Asia/Colombo)
+Updated: 23 November 2026 (Asia/Colombo)
 
 | Task | Status | Artifacts | Real evidence / dependency | Next step |
 |---|---|---|---|---|
-| A1 Scope and system map | Draft ready for group review | `strategy.md`, `traceability.md` | Baseline `29af237`; remote freshness rechecked on 20 Nov and `origin/main` still matched; group approval not observed | Ilmam reviews and sends the scope/ID handoff. |
-| A2 Plan and STLC | Structurally complete; review pending | `test-plan-supplement.md`, `stlc.md` | Approved product plan preserved; local environment responsibility and evidence location established | Ilmam reviews and freezes wording only after group feedback. |
-| A3 Black-box design | Complete for planned scope; execution partial | `black-box.md`, `manual-cases.md`, updated `traceability.md` | Product name/URL/own-price partitions; name/brand/discovery/rate-limit boundaries; matching decision table; 20 detailed cases | Ilmam explains techniques and shares stable cases with B/C; record their actual references only when received. |
-| A4 Execute and reconcile | Manual execution in progress; four passed outcomes | Seven evidence records dated 19-20 Nov; `TC-AUTH-001` partial; `TC-AUTH-002`, `003`, `005`, `006` passed; remaining cases and final matrix pending | Dependencies/typecheck ready; database checks passed; serial integration 26/26; environment restarted on 20 Nov. Branch typecheck passed. Default `npm test` had one 5-second extension-fixture timeout (75 passed/23 skipped); the unchanged test passed 6/6 with 15 seconds and the full rerun passed 76/23. No product defect observed. | Complete `TC-AUTH-001`/`004`, then selected product/offer cases; ask Dilsan whether the default-timeout instability needs a defect ID; obtain B/C references; never contact live marketplaces. |
+| A1 Scope and system map | Complete for Role A | `strategy.md`, `traceability.md` | Stable scope/IDs and built/planned distinction merged; group approval is not claimed | Preserve IDs through submission. |
+| A2 Plan and STLC | Complete for Role A | `test-plan-supplement.md`, `stlc.md` | Approved product-plan history preserved; final package links existing FR/NFR IDs | Submit as the EC4206 supplement. |
+| A3 Black-box design | Complete | `black-box.md`, `manual-cases.md`, `traceability.md` | Partitions, boundaries, decision table and 20 detailed cases merged | Keep 15 unrun cases marked Not run. |
+| A4 Execute and reconcile | Complete for received evidence | Evidence through 23 Nov; 4 Passed, 1 Partial, 15 Not run; B/C mapped and merged; D PR reviewed and merged | Frozen product/test main `57b8451` has successful CI; D PR #50 supplies the reviewed quality evidence and preserves its audit/JMeter/Sonar limits | Preserve unexecuted checks and evidence limits in the submission. |
 
 ## Repository state
 
-- Branch: `qa/ec4206-role-a`
-- Base: `29af23787b9de37d65f3ed00d30297e4f67185b3`
-- Pull request: [#41](https://github.com/st4rk-7/Riven/pull/41) is open from `qa/ec4206-role-a` into `main`; it initially contained 9 commits and 14 changed files
+- Final-review branch: `qa/ec4206-role-a-final-review`
+- Frozen tested main: `57b84517d2cb7eab1fb08867affca5ca354fc492`
+- Role A PRs [#41](https://github.com/st4rk-7/Riven/pull/41), [#44](https://github.com/st4rk-7/Riven/pull/44), [#46](https://github.com/st4rk-7/Riven/pull/46) and [#47](https://github.com/st4rk-7/Riven/pull/47) are merged
 - Test execution: `TC-AUTH-001` has partial evidence; `TC-AUTH-002`, `003`, `005`, and `006` passed; all other cases remain Not run
-- Remote freshness: fetched 20 November; `origin/main` remained `29af23787b9de37d65f3ed00d30297e4f67185b3`
+- Remote freshness: fetched 23 November; `origin/main` was `57b84517d2cb7eab1fb08867affca5ca354fc492`
 - Jira: omitted for this EC4206 workstream at Ilmam's direction
-- B/C/D branch or baseline status: not observed; do not claim active
+- Cross-role status: B merged in PR #43; C merged in PR #45 with accepted partial labels; D evidence reviewed and merged in PR [#50](https://github.com/st4rk-7/Riven/pull/50), with no separate matching-defect issue
+
+## 23 November freeze and submission preparation
+
+- Tested commit frozen at `57b84517d2cb7eab1fb08867affca5ca354fc492`.
+- Main push CI [run 45018780656, job 137196839763](https://github.com/st4rk-7/Riven/actions/runs/45018780656/job/137196839763) passed.
+- CI retained `role-c-browser-evidence` and `role-b-coverage-summary` artifacts.
+- Final manual totals: 4 Passed, 1 Partial, 15 Not run.
+- Final audit count remains 22: 1 low, 17 moderate, 2 high, 2 critical; no automatic fix applied.
+- Final review, reproducibility commands, risks and upload checklist: `final-review.md`.
+- Open submission dependency: the lecturer's exact cutoff time.
+
+## 22 November milestone
+
+- Cross-role integration: Role B evidence and Role A mapping are merged; Role C's updated push and pull-request CI runs passed, its partial labels were accepted, and PR #45's merge remains open.
+- CI/local rerun: typecheck passed; unit suite passed 83 with 23 skipped when loopback fixture access was allowed; BDD passed 4 scenarios/17 steps; focused matching coverage was 100% statements and branches.
+- Actual security metric: `npm audit --json` reported 22 findings (1 low, 17 moderate, 2 high, 2 critical); no automatic fix was applied.
+- Defect links: none received from Role D. Existing GitHub issues #1-#4 are unrelated product issues and were not repurposed. No defect ID was invented.
+- Evidence: `evidence/integration-2026-11-22.md`.
+- Remaining dependencies: Hirukshanan must merge PR #45 after review; Dilsan must provide real defect/scan links and dispositions.
 
 ## 20 November milestone
 

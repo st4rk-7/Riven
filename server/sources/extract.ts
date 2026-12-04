@@ -3,16 +3,19 @@ import * as cheerio from "cheerio";
 import type { PriceRule, Rule, Site } from "./sites.js";
 
 export type Offer = {
-  asin: string;
+  itemId: string;
   productName: string;
   price: string | null;
   currency: string | null;
   availability: "in_stock" | "out_of_stock" | "unknown";
   seller: string | null;
+  shippingCost: string | null;
+  shippingCurrency: string | null;
+  condition: string | null;
 };
 
 // Which rule read each field, e.g. { price: "css:#buybox ..." }; null when no rule matched.
-export type MatchedRules = Record<"itemId" | "productName" | "price" | "availability" | "seller", string | null>;
+export type MatchedRules = Record<"itemId" | "productName" | "price" | "availability" | "seller" | "shipping" | "condition", string | null>;
 
 // Longest symbols first so "S$" is not read as "$".
 const CURRENCY_SYMBOLS: [string, string][] = [
@@ -84,7 +87,7 @@ function readPath(node: unknown, path: string): unknown {
 const label = (rule: Rule | PriceRule) => ("jsonld" in rule ? `jsonld:${rule.jsonld}` : `css:${rule.css}`);
 
 // Reads any page with any site's rules: each field takes its first rule that yields a value.
-export function extractOffer(html: string, site: Site): { offer: Offer; rules: MatchedRules } {
+export function extractOffer(html: string, site: Site, pageUrl?: string): { offer: Offer; rules: MatchedRules } {
   const $ = cheerio.load(html);
   const product = findProduct($);
   // Scripts and styles would otherwise leak into element text.
@@ -122,26 +125,46 @@ export function extractOffer(html: string, site: Site): { offer: Offer; rules: M
     throw new Error(`Not a ${site.name} product page: no product title found.`);
   }
   const itemId = readText(site.itemId);
+  const variant = site.variantQueryParam && pageUrl && URL.canParse(pageUrl)
+    && site.hosts.includes(new URL(pageUrl).hostname)
+    ? new URL(pageUrl).searchParams.get(site.variantQueryParam) : null;
+  const hasVariant = Boolean(variant && /^[0-9]{1,20}$/.test(variant)
+    && itemId.value.length + 1 + variant.length <= 64);
   const price = readPrice();
   const availability = readText(site.availability);
   const seller = readText(site.seller);
+  const shipping = readText(site.shipping ?? []);
+  const condition = readText(site.condition ?? []);
+  const ended = readText(site.ended ?? []);
+  const isEnded = /\b(listing (?:has )?ended|item is no longer available)\b/i.test(ended.value);
+  const auction = readText(site.auction ?? []);
+  const isAuction = auction.rule !== null;
+  const parsedShipping = parsePrice(shipping.value);
+  const freeShipping = /^free(?: international)? shipping$/i.test(shipping.value);
+  const shippingCost = isEnded ? null : parsedShipping.price ?? (freeShipping && price.currency ? "0.00" : null);
+  const shippingCurrency = shippingCost === null ? null : parsedShipping.currency ?? price.currency;
 
   return {
     offer: {
-      asin: itemId.value,
+      itemId: hasVariant ? `${itemId.value}:${variant}` : itemId.value,
       productName: productName.value,
-      price: price.price,
-      currency: price.currency,
+      price: isEnded || isAuction ? null : price.price,
+      currency: isEnded || isAuction ? null : price.currency,
       // Without a price the stock text describes no offer Riven can show.
-      availability: price.price === null ? "unknown" : parseAvailability(availability.value),
+      availability: isEnded || isAuction || price.price === null ? "unknown" : parseAvailability(availability.value),
       seller: seller.value || null,
+      shippingCost,
+      shippingCurrency,
+      condition: condition.value || null,
     },
     rules: {
-      itemId: itemId.rule,
+      itemId: hasVariant ? `${itemId.rule}+query:${site.variantQueryParam}` : itemId.rule,
       productName: productName.rule,
-      price: price.rule,
-      availability: price.price === null ? null : availability.rule,
+      price: isEnded || isAuction ? null : price.rule,
+      availability: isEnded || isAuction || price.price === null ? null : availability.rule,
       seller: seller.rule,
+      shipping: shippingCost === null ? null : shipping.rule,
+      condition: condition.rule,
     },
   };
 }

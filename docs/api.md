@@ -3,8 +3,8 @@
 Status: implemented backend contract for RIV-15; frontend and real-browser
 extension integration checks remain pending.
 
-Authentication uses Better Auth 1.7.11 and PostgreSQL. Only the three
-authentication routes described here are exposed; public sign-up is disabled.
+Authentication uses Better Auth 1.7.11 and PostgreSQL. Public sign-up creates a
+new retailer workspace and its first user in one database transaction.
 
 Base path: /api/v1
 Request and response bodies use JSON unless stated otherwise.
@@ -51,6 +51,7 @@ Errors use this shape:
 | 400 | UNSUPPORTED_SOURCE | Source is not supported |
 | 401 | INVALID_CREDENTIALS | Email or password is incorrect |
 | 401 | UNAUTHENTICATED | Missing, invalid or expired session |
+| 409 | ACCOUNT_EXISTS | Sign-up email already has an account |
 | 403 | FORBIDDEN_ORIGIN | Request origin is not allowed |
 | 404 | NOT_FOUND | Requested product or observation is missing or not owned by the retailer |
 | 429 | RATE_LIMITED | Too many sign-in attempts; see Retry-After |
@@ -95,7 +96,31 @@ Use the same credentials error whether or not the email exists.
 Passwords and session tokens are never returned in the JSON response.
 Sign-in permits up to five attempts per client IP in a 60-second window.
 The limiter is process-local; multiple server processes require shared storage.
-Login accepts only email and password. Public registration is not provided.
+Login accepts only email and password.
+
+## Public sign-up
+
+### POST /api/v1/auth/sign-up
+
+Request:
+
+```json
+{
+  "retailerName": "Example Store",
+  "email": "owner@example.com",
+  "password": "<at least 12 characters>"
+}
+```
+
+Success: 201. Creates an empty retailer workspace and its first user, then sets
+an HttpOnly session cookie. The response uses the same `user` and `retailer`
+shape as sign-in. The browser never submits a retailer ID. The sign-up limiter
+allows five attempts per client IP per minute in one server process.
+
+Errors: 400 `INVALID_REQUEST` for invalid fields, 409 `ACCOUNT_EXISTS` for a
+duplicate email, 429 `RATE_LIMITED` with `Retry-After`, and 403
+`FORBIDDEN_ORIGIN` for an untrusted browser origin. A failed database write
+rolls back both the retailer and user.
 
 ## Current session
 
@@ -136,7 +161,7 @@ Success: 200.
       "id": "product-1",
       "name": "Wireless Mouse",
       "brand": "Logitech",
-      "asin": null,
+      "itemId": null,
       "ownPrice": null,
       "ownCurrency": null
     }
@@ -145,7 +170,7 @@ Success: 200.
 ```
 
 Returns {"products": []} when the retailer has no products.
-asin may be null. ownPrice is a decimal string or null; ownCurrency is a
+itemId may be null. ownPrice is a decimal string or null; ownCurrency is a
 three-letter code or null.
 
 Missing, invalid or expired sessions return 401 UNAUTHENTICATED.
@@ -161,10 +186,10 @@ ASIN (Amazon UK, US and SG hosts only):
 { "url": "https://www.amazon.co.uk/dp/B00552K0GM" }
 ```
 
-or the details typed by hand (brand and asin are optional):
+or the details typed by hand (brand and itemId are optional):
 
 ```json
-{ "name": "Wireless Mouse", "brand": "Logitech", "asin": "B00552K0GM" }
+{ "name": "Wireless Mouse", "brand": "Logitech", "itemId": "B00552K0GM" }
 ```
 
 Success: 201 with the product, in the same shape as GET /api/v1/products.
@@ -184,11 +209,23 @@ Requires a valid session and a trusted write origin. `id` is a product ID.
 `name` is required (1–500 characters after trimming). Omitting `brand`
 clears it. Omit `ownPrice`, or send null or an empty string, to clear the
 price and currency. A supplied price needs a three-letter currency code.
-The ASIN cannot be changed here.
+The item ID cannot be changed here.
 
 Success: 200 with the updated product in the same shape as an item in the
 GET products response. Returns 400 INVALID_PRODUCT for invalid input or
 404 NOT_FOUND if the product is missing or belongs to another retailer.
+
+### PATCH /api/v1/products/:id/schedule
+
+Requires a valid session and a trusted write origin. Only the product owner
+can update its schedule.
+
+Send `{ "checkEveryHours": 12 }` with an interval of `6`, `12`, or `24`.
+Send `{ "checkEveryHours": null }` to pause checks.
+
+Returns `200` with `checkEveryHours` and `nextCheckAt`. Both fields are
+`null` when paused. Errors: `400 INVALID_SCHEDULE`, `401 UNAUTHENTICATED`,
+`403 FORBIDDEN_ORIGIN`, or `404 NOT_FOUND`.
 
 ### POST /api/v1/products/:id/discover
 
@@ -237,12 +274,15 @@ Success: 200.
   {
     "id": "observation-1",
     "productId": null,
-    "asin": "B000000001",
+    "itemId": "B000000001",
     "productName": "Example wireless mouse",
     "price": "19.99",
     "currency": "GBP",
     "availability": "in_stock",
     "seller": null,
+    "shippingCost": null,
+    "shippingCurrency": null,
+    "condition": null,
     "source": "Amazon UK",
     "observedAt": "2026-10-19T09:00:00Z",
     "matchStatus": "unverified",
@@ -259,6 +299,9 @@ Field meanings:
 - currency: three uppercase letters, or null.
 - A non-null price requires a currency.
 - seller: seller name, or null when unavailable.
+- shippingCost: decimal string with two places, or null when unavailable; explicit free shipping is `"0.00"`.
+- shippingCurrency: three uppercase letters or null; required when shippingCost is present.
+- condition: the marketplace's condition text (for example `"New"`, `"Used"` or `"Open box"`), or null when unavailable.
 - availability: in_stock, out_of_stock or unknown.
 - matchStatus: confirmed, unverified or mismatch.
 - collectedVia: extension or crawler.
@@ -279,26 +322,31 @@ Request:
 ```json
 {
   "pageUrl": "https://www.amazon.co.uk/dp/B000000001",
-  "asin": "B000000001",
+  "itemId": "B000000001",
   "productName": "Example wireless mouse",
   "price": "19.99",
   "currency": "GBP",
   "availability": "in_stock",
-  "seller": null
+  "seller": null,
+  "shippingCost": null,
+  "shippingCurrency": null,
+  "condition": null
 }
 ```
 
 Validation:
 - pageUrl must be a valid URL from a supported source.
-- Accepted hostnames are amazon.co.uk, amazon.com and amazon.sg, including
-  their www variants.
-- asin must contain exactly 10 uppercase letters or digits.
+- Accepted hostnames are amazon.co.uk, amazon.com, amazon.sg, ebay.com and
+  ebay.co.uk, including their www variants.
+- itemId must contain 1–64 letters, digits, colons, underscores or hyphens.
 - productName must contain 1–500 characters after trimming.
 - price must be a decimal string with two decimal places, or null.
 - currency must contain three uppercase letters, or be null.
 - A non-null price requires a currency.
 - availability must be in_stock, out_of_stock or unknown.
 - seller must contain at most 200 characters after trimming, or be null.
+- shippingCost, shippingCurrency and condition are optional; missing values become null.
+- A non-null shippingCost needs a three-letter shippingCurrency. Condition is at most 80 characters.
 
 Success: 201.
 Returns one observation object using the GET observation shape.
@@ -341,7 +389,7 @@ Requires a valid session and a trusted write origin. `id` identifies an
 observation of the listing. No request body is required.
 
 Deletes the signed-in retailer's observation history for the same product,
-source and ASIN as the selected observation. If the selected observation is
+source and item ID as the selected observation. If the selected observation is
 unlinked, only matching unlinked observations are removed. The product and
 collection attempts are retained.
 
@@ -427,7 +475,7 @@ Requires a valid session and a trusted write origin. No request body is
 required.
 
 Starts a background collection run scoped to the signed-in retailer. It
-checks eligible tracked listings and products with an ASIN, records collection
+checks eligible tracked Amazon listings and products with a ten-character ASIN, records collection
 attempts, and stores observations from successful checks.
 
 Success: 202.

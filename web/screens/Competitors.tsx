@@ -43,7 +43,7 @@ export function Competitors({
     setFetchNotice(null);
     const message = await onFetchOffer(url);
     setFetchingId(null);
-    setFetchNotice(message ?? "Price updated from Amazon.");
+    setFetchNotice(message ?? "Offer checked.");
   }
 
   const stats = [

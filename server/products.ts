@@ -11,13 +11,13 @@ const NewProductSchema = z.union([
   z.object({
     name: z.string().trim().min(1).max(500),
     brand: z.string().trim().max(200).default(""),
-    asin: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{10}$/).optional(),
+    itemId: z.string().trim().regex(/^[A-Za-z0-9:_-]{1,64}$/).optional(),
   }).strict(),
 ]);
 
-export type NewProduct = { name: string; brand: string; asin: string | null };
+export type NewProduct = { name: string; brand: string; itemId: string | null };
 
-// Renaming keeps the ASIN: it identifies the product for matching, so it is not editable here.
+// Renaming keeps the item ID: it identifies the product for matching, so it is not editable here.
 // The own price is optional: blank clears it; "1,049" is stored as "1049.00", like observation prices.
 const ProductEditSchema = z.object({
   name: z.string().trim().min(1).max(500),
@@ -36,7 +36,7 @@ export function parseProductEdit(body: unknown): ProductEdit | null {
   return { ...parsed.data, ownCurrency: ownPrice === null ? null : ownCurrency };
 }
 
-const PRODUCT_COLUMNS = `id, name, brand, asin, own_price AS "ownPrice", own_currency AS "ownCurrency"`;
+const PRODUCT_COLUMNS = `id, name, brand, item_id AS "itemId", own_price AS "ownPrice", own_currency AS "ownCurrency"`;
 
 // Turns the request body into a product, reading the page when given a link.
 // The collector only fetches allowed Amazon hosts, so a link can't reach internal addresses.
@@ -46,13 +46,13 @@ export async function resolveNewProduct(
 ): Promise<{ product: NewProduct } | { error: string }> {
   const parsed = NewProductSchema.safeParse(body);
   if (!parsed.success) return { error: "Enter an Amazon product link, or a product name." };
-  if ("name" in parsed.data) return { product: { ...parsed.data, asin: parsed.data.asin ?? null } };
+  if ("name" in parsed.data) return { product: { ...parsed.data, itemId: parsed.data.itemId ?? null } };
 
   const result = await collect(parsed.data.url);
   if (result.status !== "ok") {
     return { error: "Could not read that page. Use an Amazon product link, or enter the name instead." };
   }
-  return { product: { name: result.offer.productName.slice(0, 500), brand: "", asin: result.offer.asin || null } };
+  return { product: { name: result.offer.productName.slice(0, 500), brand: "", itemId: result.offer.itemId || null } };
 }
 
 // Runs statements in one transaction so a removal never leaves half its rows behind.
@@ -80,16 +80,16 @@ export function registerProductRoutes(app: FastifyInstance, database: Pool) {
   app.post("/api/v1/products", async (request, reply) => {
     const resolved = await resolveNewProduct(request.body);
     if ("error" in resolved) return reply.code(400).send({ code: "INVALID_PRODUCT", message: resolved.error });
-    const { name, brand, asin } = resolved.product;
+    const { name, brand, itemId } = resolved.product;
     const retailerId = request.identity!.retailer.id;
 
     const product = await inTransaction(database, async (connection) => {
       const { rows: [created] } = await connection.query(
-        `INSERT INTO products (retailer_id, name, brand, asin) VALUES ($1, $2, $3, $4) RETURNING ${PRODUCT_COLUMNS}`,
-        [retailerId, name, brand, asin]);
+        `INSERT INTO products (retailer_id, name, brand, item_id) VALUES ($1, $2, $3, $4) RETURNING ${PRODUCT_COLUMNS}`,
+        [retailerId, name, brand, itemId]);
       // Offers sent before this product existed: link the ones that match it.
-      const { rows: unlinked } = await connection.query<{ id: string; productName: string; asin: string }>(
-        `SELECT id, product_name AS "productName", asin FROM observations WHERE retailer_id = $1 AND product_id IS NULL`, [retailerId]);
+      const { rows: unlinked } = await connection.query<{ id: string; productName: string; itemId: string; source: string }>(
+        `SELECT id, product_name AS "productName", item_id AS "itemId", source FROM observations WHERE retailer_id = $1 AND product_id IS NULL`, [retailerId]);
       for (const offer of unlinked) {
         const link = linkOffer([created], offer);
         if (link) await connection.query("UPDATE observations SET product_id = $1, match_status = $2 WHERE id = $3",
@@ -111,6 +111,42 @@ export function registerProductRoutes(app: FastifyInstance, database: Pool) {
     if (!updated) return reply.code(404).send({ code: "NOT_FOUND", message: "Product not found." });
     return updated;
   });
+  app.patch("/api/v1/products/:id/schedule", async (request, reply) => {
+    const parsed = z.object({
+      checkEveryHours: z.union([z.literal(6), z.literal(12), z.literal(24)]).nullable(),
+    }).strict().safeParse(request.body);
+
+    if (!parsed.success) {
+      return reply.code(400).send({
+        code: "INVALID_SCHEDULE",
+        message: "checkEveryHours must be 6, 12, 24, or null.",
+      });
+    }
+
+    const { id } = request.params as { id: string };
+    const retailerId = request.identity!.retailer.id;
+    const { rows: [schedule] } = await database.query(
+      `UPDATE products
+       SET check_every_hours = $1::smallint,
+           next_check_at = CASE
+             WHEN $1::smallint IS NULL THEN NULL
+             ELSE now() + make_interval(hours => $1::integer)
+           END
+       WHERE id = $2 AND retailer_id = $3
+       RETURNING check_every_hours AS "checkEveryHours",
+                 next_check_at AS "nextCheckAt"`,
+      [parsed.data.checkEveryHours, id, retailerId],
+    );
+
+    if (!schedule) {
+      return reply.code(404).send({
+        code: "NOT_FOUND",
+        message: "Product not found.",
+      });
+    }
+
+    return schedule;
+  });
 
   // Removes a product with its offer history and collection attempts.
   app.delete("/api/v1/products/:id", async (request, reply) => {
@@ -131,7 +167,7 @@ export function registerProductRoutes(app: FastifyInstance, database: Pool) {
     const { rowCount } = await database.query(
       `DELETE FROM observations o USING observations picked
         WHERE picked.id = $1 AND picked.retailer_id = $2
-          AND o.retailer_id = picked.retailer_id AND o.source = picked.source AND o.asin = picked.asin
+          AND o.retailer_id = picked.retailer_id AND o.source = picked.source AND o.item_id = picked.item_id
           AND o.product_id IS NOT DISTINCT FROM picked.product_id`,
       [id, request.identity!.retailer.id]);
     if (!rowCount) return reply.code(404).send({ code: "NOT_FOUND", message: "Offer not found." });

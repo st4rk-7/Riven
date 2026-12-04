@@ -279,8 +279,8 @@ npm.cmd run dev:web
 
 Use `npm.cmd run dev` for the normal connected application.
 
-Sign in at `/app` with an account made by `npm run account:create` (see
-"Create a retailer account" below). There is no public sign-up.
+Sign in or create a retailer workspace at `/app`. The team can also provision
+an account with `npm run account:create` (see "Create a retailer account" below).
 
 ## Development request path
 
@@ -376,8 +376,8 @@ clients can pick their own IP for the sign-in rate limit.
 
 ## Create a retailer account
 
-There is no public sign-up. Create a real retailer and its sign-in account on
-any database, including the deployed one, with:
+Public sign-up is available at `/app`. For team-provisioned accounts, create a
+retailer and its sign-in account on any database, including the deployed one, with:
 
 ```powershell
 $env:RIVEN_ACCOUNT_PASSWORD = "<at least 12 characters>"

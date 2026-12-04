@@ -72,10 +72,10 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 
 | Requirement | Automated tests | Manual | Gap |
 | --- | --- | --- | --- |
-| FR-01 Accounts | `auth.integration`: signed-out access refused; wrong passwords; session ends on sign-out; tampered cookies; sign-in rate limit | M1 | Administrator role not built |
+| FR-01 Accounts | `auth.integration`: sign-up creates an isolated workspace; malformed, cross-site and rate-limited sign-up refused; signed-out access refused; wrong passwords; session ends on sign-out; tampered cookies; sign-in rate limit | M1 | Administrator role not built |
 | FR-02 Products | `products.test`: name, link and invalid input; `auth.integration`: remove only own product | M2 | Edit not built |
 | FR-03 Discovery | `discovery.test`: one candidate per ASIN, no invented seller or price, stops at 5, no match adds nothing | M3 | — |
-| FR-04 Matching | `matching.test`: same ASIN, different ASIN, model number, pack size, title stays unverified; `crawler.test`: a direct database update stores the retailer's decision (the API route is not called) | M4 | Price-gap guard not built; no automated test of the match-decision API route (`PATCH /api/v1/observations/:id`) |
+| FR-04 Matching | `matching.test`: same ASIN, different ASIN, model number, pack size, a dimension such as `1920 x 1080` is not a pack size, title stays unverified; `features/matching.feature` (`npm run test:bdd`): ASIN confirms, title alone never confirms; `crawler.test`: a direct database update stores the retailer's decision (the API route is not called) | M4 | Price-gap guard not built; no automated test of the match-decision API route (`PATCH /api/v1/observations/:id`) |
 | FR-05 Collection | `amazon-collector.test`: parse, 503 and non-HTML and CAPTCHA pages recorded as blocked, no retry, allowed hosts only; `crawler.test`: crawl, blocked, one retailer only, both fetchers update one offer | M5 | Per-product schedule, extension sending pages, site rules not built |
 | FR-06 History | `auth.integration`: failed attempts keep observations, rollback when the attempt write fails; `crawler.test`: blocked does not erase | M6 | Skip-unchanged rule not built |
 | FR-07 Comparison | — | M6 | Own price not built; no automated UI test |
@@ -87,6 +87,8 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 | NFR-06 Usability | — | M8 | No automated check |
 | NFR-03, 08, 09 | — | — | Not built |
 | NFR-10 to 12 | — | — | Not built (site rules, failed-page fixtures, privacy) |
+
+eBay fixture coverage on this branch: `server/sources/extract.test.ts` reads privacy-scrubbed excerpts of saved signed-out Buy It Now, variation and auction pages without network. The auction case checks that a bid is not shown as a fixed offer price; the variation case checks that a numeric `var` URL value makes a separate item key. `server/offer-url.test.ts` checks that the app opens the selected variant. The ended page remains explicitly synthetic; it tests stale-price handling, not live ended-listing markup. `server/auth.integration.test.ts` checks that a saved Buy It Now page reaches the database with seller, shipping cost, currency and condition, and that two eBay variants have separate histories. Obtain and review a real ended page through the approved extension route before claiming that live layout works.
 
 `seed.integration` needs `RIVEN_SEED_PASSWORD` and is skipped in CI; it runs locally.
 

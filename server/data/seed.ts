@@ -192,7 +192,7 @@ export async function seedDatabase(
             retailer_id,
             name,
             brand,
-            asin
+            item_id
           )
           VALUES ($1, $2, $3, $4, $5)
           ON CONFLICT (id) DO UPDATE
@@ -200,7 +200,7 @@ export async function seedDatabase(
             retailer_id = EXCLUDED.retailer_id,
             name = EXCLUDED.name,
             brand = EXCLUDED.brand,
-            asin = EXCLUDED.asin
+            item_id = EXCLUDED.item_id
         `,
         [
           retailer.productId,
@@ -217,7 +217,7 @@ export async function seedDatabase(
             id,
             retailer_id,
             product_id,
-            asin,
+            item_id,
             product_name,
             source,
             seller,
@@ -247,7 +247,7 @@ export async function seedDatabase(
           SET
             retailer_id = EXCLUDED.retailer_id,
             product_id = EXCLUDED.product_id,
-            asin = EXCLUDED.asin,
+            item_id = EXCLUDED.item_id,
             product_name = EXCLUDED.product_name,
             source = EXCLUDED.source,
             seller = EXCLUDED.seller,
