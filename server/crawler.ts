@@ -3,12 +3,12 @@ import type { Pool } from "pg";
 import { listingUrl, saveObservation } from "./save-observation.js";
 import { collectAmazonOffer } from "./sources/amazon-collector.js";
 
-// One competitor page Riven re-checks: a listing linked to a product, or the product's own ASIN.
+// One competitor page Riven re-checks: a listing linked to a product, or the product's own item ID.
 export type CrawlTarget = {
   retailerId: string;
   productId: string;
   source: string;
-  asin: string;
+  itemId: string;
 };
 
 export type CrawlSummary = {
@@ -44,7 +44,7 @@ export async function crawlListing(
   target: CrawlTarget,
   options?: CrawlOptions,
 ): Promise<{ status: "ok" | "blocked" | "failed"; reason?: string }> {
-  const url = options?.baseUrl ? `${options.baseUrl}/${target.asin}` : listingUrl(target.source, target.asin);
+  const url = options?.baseUrl ? `${options.baseUrl}/${target.itemId}` : listingUrl(target.source, target.itemId);
   const result = url
     ? await collectAmazonOffer(url, options)
     : { status: "failed" as const, reason: `No collector for ${target.source}`, observedAt: new Date().toISOString() };
@@ -53,7 +53,7 @@ export async function crawlListing(
   try {
     await connection.query("BEGIN");
     if (result.status === "ok") {
-      await saveObservation(connection, target.retailerId, { ...result.offer, asin: result.offer.asin || target.asin },
+      await saveObservation(connection, target.retailerId, { ...result.offer, itemId: result.offer.itemId || target.itemId },
         target.source, "crawler", new Date(result.observedAt), result.rules);
     }
     await connection.query(
@@ -72,16 +72,18 @@ export async function crawlListing(
   return result.status === "ok" ? { status: "ok" } : { status: result.status, reason: result.reason };
 }
 
-// Every listing linked to a product (unless the retailer rejected it), plus each product's own ASIN.
+// Every listing linked to a product (unless the retailer rejected it), plus each product's own item ID.
 const TARGETS = `
-  SELECT "retailerId", "productId", source, asin FROM (
-    SELECT DISTINCT ON (product_id, source, asin)
-      retailer_id AS "retailerId", product_id AS "productId", source, asin, match_status
-    FROM observations WHERE product_id IS NOT NULL AND ($1::text IS NULL OR retailer_id = $1)
-    ORDER BY product_id, source, asin, observed_at DESC, id
+  SELECT "retailerId", "productId", source, "itemId" FROM (
+    SELECT DISTINCT ON (product_id, source, item_id)
+      retailer_id AS "retailerId", product_id AS "productId", source, item_id AS "itemId", match_status
+    FROM observations WHERE source IN ('Amazon UK', 'Amazon SG', 'Amazon US')
+      AND product_id IS NOT NULL AND ($1::text IS NULL OR retailer_id = $1)
+    ORDER BY product_id, source, item_id, observed_at DESC, id
   ) latest WHERE match_status <> 'mismatch'
   UNION
-  SELECT retailer_id, id, $2, asin FROM products WHERE asin IS NOT NULL AND ($1::text IS NULL OR retailer_id = $1)
+  SELECT retailer_id, id, $2, item_id FROM products WHERE item_id ~ '^[A-Z0-9]{10}$'
+    AND ($1::text IS NULL OR retailer_id = $1)
   ORDER BY 1, 2, 3, 4`;
 
 // Sweeps tracked listings. Optional retailerId restricts to one retailer.

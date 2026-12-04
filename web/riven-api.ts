@@ -5,7 +5,7 @@ export type Session = {
   retailer: { id: string; name: string };
 };
 
-export type ApiProduct = { id: string; name: string; brand: string; asin: string | null; ownPrice: string | null; ownCurrency: string | null };
+export type ApiProduct = { id: string; name: string; brand: string; itemId: string | null; ownPrice: string | null; ownCurrency: string | null };
 
 export type ProductEditInput = { name: string; brand: string; ownPrice: string; ownCurrency: string };
 
@@ -14,12 +14,15 @@ export type NewProductInput = { url: string } | { name: string; brand: string };
 export type ApiObservation = {
   id: string;
   productId: string | null;
-  asin: string;
+  itemId: string;
   productName: string;
   price: string | null;
   currency: string | null;
   availability: "in_stock" | "out_of_stock" | "unknown";
   seller: string | null;
+  shippingCost: string | null;
+  shippingCurrency: string | null;
+  condition: string | null;
   source: string;
   observedAt: string;
   matchStatus: "confirmed" | "unverified" | "mismatch";

@@ -11,6 +11,7 @@ if (!connectionString) throw new Error("Set TEST_DATABASE_URL to a separate data
 const client = new pg.Client({ connectionString });
 await client.connect();
 let pool: pg.Pool | undefined;
+
 try {
   const { rows } = await client.query("SELECT current_database() AS name");
   assert.match(rows[0].name, /_test$/, "Database checks require a separate database ending in _test.");
@@ -30,16 +31,28 @@ try {
   const retailerB = randomUUID();
   const product = randomUUID();
   const user = randomUUID();
-  await client.query("INSERT INTO retailers (id, name) VALUES ($1, 'Test retailer A'), ($2, 'Test retailer B')", [retailerA, retailerB]);
-  await client.query("INSERT INTO products (id, retailer_id, name) VALUES ($1, $2, 'Test mouse')", [product, retailerA]);
-  await client.query(`INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt", "retailerId")
-    VALUES ($1, 'Test user', $2, false, now(), now(), $3)`, [user, `${user}@example.test`, retailerA]);
+
+  await client.query(
+    "INSERT INTO retailers (id, name) VALUES ($1, 'Test retailer A'), ($2, 'Test retailer B')",
+    [retailerA, retailerB],
+  );
+  await client.query(
+    "INSERT INTO products (id, retailer_id, name) VALUES ($1, $2, 'Test mouse')",
+    [product, retailerA],
+  );
+  await client.query(
+    `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt", "retailerId")
+     VALUES ($1, 'Test user', $2, false, now(), now(), $3)`,
+    [user, `${user}@example.test`, retailerA],
+  );
 
   async function rejects(sql: string, values: unknown[], code: string) {
     await client.query("SAVEPOINT constraint_check");
     try {
-      await assert.rejects(client.query(sql, values), (error: unknown) =>
-        error instanceof Error && "code" in error && error.code === code);
+      await assert.rejects(
+        client.query(sql, values),
+        (error: unknown) => error instanceof Error && "code" in error && error.code === code,
+      );
     } finally {
       await client.query("ROLLBACK TO SAVEPOINT constraint_check");
       await client.query("RELEASE SAVEPOINT constraint_check");
@@ -72,28 +85,62 @@ try {
     next_check_at: null,
   });
 
-  const observation = `INSERT INTO observations (retailer_id, product_id, asin, product_name, source, price, currency, availability, collected_via)
+  const amazonObservation = `INSERT INTO observations
+    (retailer_id, product_id, item_id, product_name, source, price, currency, availability, collected_via)
     VALUES ($1, $2, 'B000000001', 'Test mouse', 'Amazon UK', $3, $4, 'unknown', 'extension')`;
-  await client.query(observation, [retailerA, product, "19.99", "GBP"]);
-  await client.query(observation, [retailerB, null, null, null]);
-  await rejects(observation, [retailerB, product, "19.99", "GBP"], "23503");
-  await rejects(observation, [null, null, null, null], "23502");
-  await rejects(observation, [retailerA, product, "19.99", null], "23514");
-  await rejects(observation, [retailerA, product, "19.9", "GBP"], "23514");
 
-  const attempt = "INSERT INTO attempts (retailer_id, product_id, source, status) VALUES ($1, $2, 'Amazon UK', 'failed')";
+  await client.query(amazonObservation, [retailerA, product, "19.99", "GBP"]);
+  await client.query(amazonObservation, [retailerB, null, null, null]);
+
+  const { rows: [ebayRow] } = await client.query(
+    `INSERT INTO observations
+      (retailer_id, product_id, item_id, product_name, source, price, currency, availability, collected_via,
+       seller, shipping_cost, shipping_currency, item_condition)
+     VALUES ($1, $2, $3, 'Test eBay mouse', 'eBay US', '25.00', 'USD', 'in_stock', 'extension',
+       'Synthetic seller', '4.00', 'USD', 'Used')
+     RETURNING id, shipping_cost, shipping_currency, item_condition`,
+    [retailerA, product, "123456789012"],
+  );
+  assert.deepEqual([ebayRow.shipping_cost, ebayRow.shipping_currency, ebayRow.item_condition], ["4.00", "USD", "Used"]);
+  const shippingUpdate = "UPDATE observations SET shipping_cost = $1, shipping_currency = $2 WHERE id = $3";
+  await rejects(shippingUpdate, ["4.00", null, ebayRow.id], "23514");
+  await rejects(shippingUpdate, ["4", "USD", ebayRow.id], "23514");
+  await rejects("UPDATE observations SET item_condition = $1 WHERE id = $2", [" ", ebayRow.id], "23514");
+
+  await rejects(amazonObservation, [retailerB, product, "19.99", "GBP"], "23503");
+  await rejects(amazonObservation, [null, null, null, null], "23502");
+  await rejects(amazonObservation, [retailerA, product, "19.99", null], "23514");
+  await rejects(amazonObservation, [retailerA, product, "19.9", "GBP"], "23514");
+
+  const attempt =
+    "INSERT INTO attempts (retailer_id, product_id, source, status) VALUES ($1, $2, 'Amazon UK', 'failed')";
   await client.query(attempt, [retailerB, null]);
   await rejects(attempt, [retailerB, product], "23503");
   await rejects(attempt, [null, null], "23502");
-  await rejects(`INSERT INTO "session" (id, "userId", token, "expiresAt", "createdAt", "updatedAt")
-    VALUES ($1, $2, $3, now() + interval '1 day', now(), now())`, [randomUUID(), randomUUID(), randomUUID()], "23503");
+  await rejects(
+    `INSERT INTO "session" (id, "userId", token, "expiresAt", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, now() + interval '1 day', now(), now())`,
+    [randomUUID(), randomUUID(), randomUUID()],
+    "23503",
+  );
 
-  const a = await client.query("SELECT product_id FROM observations WHERE retailer_id = $1", [retailerA]);
-  assert.deepEqual(a.rows, [{ product_id: product }]);
-  const b = await client.query("SELECT product_id FROM observations WHERE retailer_id = $1", [retailerB]);
+  const a = await client.query(
+    "SELECT product_id, source, item_id FROM observations WHERE retailer_id = $1 ORDER BY source",
+    [retailerA],
+  );
+  assert.deepEqual(a.rows, [
+    { product_id: product, source: "Amazon UK", item_id: "B000000001" },
+    { product_id: product, source: "eBay US", item_id: "123456789012" },
+  ]);
+
+  const b = await client.query(
+    "SELECT product_id FROM observations WHERE retailer_id = $1",
+    [retailerB],
+  );
   assert.deepEqual(b.rows, [{ product_id: null }]);
+
   await client.query("ROLLBACK");
-  console.log("Passed: migration reruns, Better Auth schema, required ownership, cross-retailer links, unmatched records, money constraints and session foreign keys.");
+  console.log("Passed: migration reruns, Amazon and eBay item IDs, ownership, money constraints and session foreign keys.");
   console.log("Run npm run test:integration separately for HTTP sign-in, sign-out and authorization checks.");
 } finally {
   await client.query("ROLLBACK").catch(() => {});

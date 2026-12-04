@@ -6,15 +6,27 @@ const mouse = { name: "M185 Wireless Mouse, Grey", brand: "Logitech" };
 
 describe("matchOffer", () => {
   test("confirms the same ASIN", () => {
-    expect(matchOffer({ ...mouse, asin: "B004YAVF8I" }, { productName: "anything", asin: "B004YAVF8I" })).toBe(
+    expect(matchOffer({ ...mouse, itemId: "B004YAVF8I" }, { productName: "anything", itemId: "B004YAVF8I" })).toBe(
       "confirmed",
     );
   });
 
   test("rules out a different ASIN", () => {
-    expect(matchOffer({ ...mouse, asin: "B004YAVF8I" }, { productName: mouse.name, asin: "B07W6JN8V8" })).toBe(
+    expect(matchOffer({ ...mouse, itemId: "B004YAVF8I" }, { productName: mouse.name, itemId: "B07W6JN8V8" })).toBe(
       "mismatch",
     );
+  });
+
+  test("does not confirm an eBay offer from an identical Amazon item ID", () => {
+    expect(matchOffer({ ...mouse, itemId: "123456789012" },
+      { productName: "Logitech M185 Wireless Mouse, Grey", itemId: "123456789012", source: "eBay US" }))
+      .toBe("unverified");
+  });
+
+  test("does not confirm an Amazon offer from a generic retailer item ID", () => {
+    expect(matchOffer({ ...mouse, itemId: "123456789012" },
+      { productName: "Logitech M185 Wireless Mouse, Grey", itemId: "123456789012", source: "Amazon UK" }))
+      .toBe("unverified");
   });
 
   test("rules out a different model number", () => {
@@ -35,7 +47,7 @@ describe("matchOffer", () => {
 
   // EC4206 Role B (WB-007): an identifier on one side only decides nothing; the title rules apply.
   test("falls through to the title rules when only the product has an ASIN", () => {
-    expect(matchOffer({ ...mouse, asin: "B004YAVF8I" }, { productName: "Logitech M185 Wireless Mouse - Swift Grey" })).toBe(
+    expect(matchOffer({ ...mouse, itemId: "B004YAVF8I" }, { productName: "Logitech M185 Wireless Mouse - Swift Grey" })).toBe(
       "unverified",
     );
   });
@@ -79,11 +91,11 @@ describe("linkOffer", () => {
   const products = [
     { id: "p1", name: "M185 Mouse, Black", brand: "Logitech" },
     { id: "p2", name: "M185 Wireless Mouse, Grey", brand: "Logitech" },
-    { id: "p3", name: "Coin Purse", asin: "B07W6JN8V8" },
+    { id: "p3", name: "Coin Purse", itemId: "B07W6JN8V8" },
   ];
 
   test("prefers a confirmed ASIN over any title", () => {
-    expect(linkOffer(products, { productName: "Logitech M185 Wireless Mouse, Grey", asin: "B07W6JN8V8" })).toEqual({
+    expect(linkOffer(products, { productName: "Logitech M185 Wireless Mouse, Grey", itemId: "B07W6JN8V8" })).toEqual({
       product: products[2],
       status: "confirmed",
     });

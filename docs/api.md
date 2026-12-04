@@ -161,7 +161,7 @@ Success: 200.
       "id": "product-1",
       "name": "Wireless Mouse",
       "brand": "Logitech",
-      "asin": null,
+      "itemId": null,
       "ownPrice": null,
       "ownCurrency": null
     }
@@ -170,7 +170,7 @@ Success: 200.
 ```
 
 Returns {"products": []} when the retailer has no products.
-asin may be null. ownPrice is a decimal string or null; ownCurrency is a
+itemId may be null. ownPrice is a decimal string or null; ownCurrency is a
 three-letter code or null.
 
 Missing, invalid or expired sessions return 401 UNAUTHENTICATED.
@@ -186,10 +186,10 @@ ASIN (Amazon UK, US and SG hosts only):
 { "url": "https://www.amazon.co.uk/dp/B00552K0GM" }
 ```
 
-or the details typed by hand (brand and asin are optional):
+or the details typed by hand (brand and itemId are optional):
 
 ```json
-{ "name": "Wireless Mouse", "brand": "Logitech", "asin": "B00552K0GM" }
+{ "name": "Wireless Mouse", "brand": "Logitech", "itemId": "B00552K0GM" }
 ```
 
 Success: 201 with the product, in the same shape as GET /api/v1/products.
@@ -209,7 +209,7 @@ Requires a valid session and a trusted write origin. `id` is a product ID.
 `name` is required (1–500 characters after trimming). Omitting `brand`
 clears it. Omit `ownPrice`, or send null or an empty string, to clear the
 price and currency. A supplied price needs a three-letter currency code.
-The ASIN cannot be changed here.
+The item ID cannot be changed here.
 
 Success: 200 with the updated product in the same shape as an item in the
 GET products response. Returns 400 INVALID_PRODUCT for invalid input or
@@ -274,12 +274,15 @@ Success: 200.
   {
     "id": "observation-1",
     "productId": null,
-    "asin": "B000000001",
+    "itemId": "B000000001",
     "productName": "Example wireless mouse",
     "price": "19.99",
     "currency": "GBP",
     "availability": "in_stock",
     "seller": null,
+    "shippingCost": null,
+    "shippingCurrency": null,
+    "condition": null,
     "source": "Amazon UK",
     "observedAt": "2026-10-19T09:00:00Z",
     "matchStatus": "unverified",
@@ -296,6 +299,9 @@ Field meanings:
 - currency: three uppercase letters, or null.
 - A non-null price requires a currency.
 - seller: seller name, or null when unavailable.
+- shippingCost: decimal string with two places, or null when unavailable; explicit free shipping is `"0.00"`.
+- shippingCurrency: three uppercase letters or null; required when shippingCost is present.
+- condition: the marketplace's condition text (for example `"New"`, `"Used"` or `"Open box"`), or null when unavailable.
 - availability: in_stock, out_of_stock or unknown.
 - matchStatus: confirmed, unverified or mismatch.
 - collectedVia: extension or crawler.
@@ -316,26 +322,31 @@ Request:
 ```json
 {
   "pageUrl": "https://www.amazon.co.uk/dp/B000000001",
-  "asin": "B000000001",
+  "itemId": "B000000001",
   "productName": "Example wireless mouse",
   "price": "19.99",
   "currency": "GBP",
   "availability": "in_stock",
-  "seller": null
+  "seller": null,
+  "shippingCost": null,
+  "shippingCurrency": null,
+  "condition": null
 }
 ```
 
 Validation:
 - pageUrl must be a valid URL from a supported source.
-- Accepted hostnames are amazon.co.uk, amazon.com and amazon.sg, including
-  their www variants.
-- asin must contain exactly 10 uppercase letters or digits.
+- Accepted hostnames are amazon.co.uk, amazon.com, amazon.sg, ebay.com and
+  ebay.co.uk, including their www variants.
+- itemId must contain 1–64 letters, digits, colons, underscores or hyphens.
 - productName must contain 1–500 characters after trimming.
 - price must be a decimal string with two decimal places, or null.
 - currency must contain three uppercase letters, or be null.
 - A non-null price requires a currency.
 - availability must be in_stock, out_of_stock or unknown.
 - seller must contain at most 200 characters after trimming, or be null.
+- shippingCost, shippingCurrency and condition are optional; missing values become null.
+- A non-null shippingCost needs a three-letter shippingCurrency. Condition is at most 80 characters.
 
 Success: 201.
 Returns one observation object using the GET observation shape.
@@ -378,7 +389,7 @@ Requires a valid session and a trusted write origin. `id` identifies an
 observation of the listing. No request body is required.
 
 Deletes the signed-in retailer's observation history for the same product,
-source and ASIN as the selected observation. If the selected observation is
+source and item ID as the selected observation. If the selected observation is
 unlinked, only matching unlinked observations are removed. The product and
 collection attempts are retained.
 
@@ -464,7 +475,7 @@ Requires a valid session and a trusted write origin. No request body is
 required.
 
 Starts a background collection run scoped to the signed-in retailer. It
-checks eligible tracked listings and products with an ASIN, records collection
+checks eligible tracked Amazon listings and products with a ten-character ASIN, records collection
 attempts, and stores observations from successful checks.
 
 Success: 202.

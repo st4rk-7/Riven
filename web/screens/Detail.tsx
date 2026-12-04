@@ -55,6 +55,15 @@ export function Detail({
         </div>
       </div>
 
+      <div className="rounded-[20px] border border-black/10 bg-white px-4 py-3 text-sm sm:px-6">
+        <p className="text-emphasis font-semibold">Offer details</p>
+        <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+          <div><dt className="text-subtle">Shipping</dt><dd>{offer.shippingCost === null ? "Shipping cost unknown" : formatPrice(offer.shippingCost, offer.shippingCurrency)}</dd>
+            {offer.shippingCost !== null && <p className="text-muted text-xs">{offer.source} · As of {formatTime(offer.observedAt)}</p>}</div>
+          <div><dt className="text-subtle">Condition</dt><dd>{offer.condition ?? "Condition unknown"}</dd></div>
+        </dl>
+      </div>
+
       <div className="rounded-[20px] border border-black/10 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/10 px-4 py-3 sm:px-6">
           <p className="text-emphasis text-sm font-semibold">Price history for this seller</p>

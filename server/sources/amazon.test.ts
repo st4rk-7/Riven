@@ -9,18 +9,21 @@ const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, imp
 describe("parseAmazonProductPage", () => {
   test("reads a product with a buy box price", () => {
     expect(parseAmazonProductPage(fixture("amazon-uk-in-stock.html"))).toEqual({
-      asin: "1529922607",
+      itemId: "1529922607",
       productName: "Billion-Dollar Ransom: The unmissable new thriller from the Sunday Times bestselling author",
       price: "18.01",
       currency: "GBP",
       availability: "in_stock",
       seller: "Amazon",
+      shippingCost: null,
+      shippingCurrency: null,
+      condition: null,
     });
   });
 
   test("reads the price when the buy box uses the apex price class", () => {
     expect(parseAmazonProductPage(fixture("amazon-uk-centre-price.html"))).toMatchObject({
-      asin: "B0H5JXRYQ9",
+      itemId: "B0H5JXRYQ9",
       price: "67.79",
       currency: "SGD",
       availability: "in_stock",
@@ -31,7 +34,7 @@ describe("parseAmazonProductPage", () => {
   test("returns no price when the page has no featured offer", () => {
     const offer = parseAmazonProductPage(fixture("amazon-sg-no-offer.html"));
 
-    expect(offer.asin).toBe("B004YAVF8I");
+    expect(offer.itemId).toBe("B004YAVF8I");
     expect(offer.productName).toContain("Logitech M185 Wireless Mouse");
     expect(offer.price).toBeNull();
     expect(offer.availability).toBe("unknown");

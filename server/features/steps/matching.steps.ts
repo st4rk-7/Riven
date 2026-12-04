@@ -15,11 +15,11 @@ Before(() => {
 });
 
 Given("I track {string} by {string} with ASIN {string}", (name: string, brand: string, asin: string) => {
-  products.push({ id: `product-${products.length + 1}`, name, brand, asin });
+  products.push({ id: `product-${products.length + 1}`, name, brand, itemId: asin });
 });
 
 Given("I track {string} by {string} without an ASIN", (name: string, brand: string) => {
-  products.push({ id: `product-${products.length + 1}`, name, brand, asin: null });
+  products.push({ id: `product-${products.length + 1}`, name, brand, itemId: null });
 });
 
 When(
@@ -28,7 +28,7 @@ When(
     // Validate exactly as the API does at the trust boundary.
     const { pageUrl, ...offer } = ExtensionOfferSchema.parse({
       pageUrl: `https://www.amazon.co.uk/dp/${asin}`,
-      asin,
+      itemId: asin,
       productName,
       price,
       currency,
