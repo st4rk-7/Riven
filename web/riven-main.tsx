@@ -307,6 +307,18 @@ function RivenApp() {
   if (session === null) {
     return (
       <SignIn
+        onSignUp={async (retailerName, email, password) => {
+          try {
+            setSession(await api.signUp(retailerName, email, password));
+            navigate(DEFAULT_PAGE, "replace");
+            return null;
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 409) return "This email is already registered. Sign in instead.";
+            if (error instanceof ApiError && error.status === 429) return "Too many attempts. Wait a minute and try again.";
+            if (error instanceof ApiError && error.status === 400) return error.message;
+            return "Could not create your account. Try again.";
+          }
+        }}
         onSignIn={async (email, password) => {
           try {
             setSession(await api.signIn(email, password));

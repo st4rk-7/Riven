@@ -121,7 +121,7 @@ All routes are under `/api/v1`, return JSON and need a signed-in session unless 
 
 | Area | Method and path | Purpose |
 | --- | --- | --- |
-| Auth | `POST /auth/sign-in`, `POST /auth/sign-out`, `GET /auth/me` | Session handling (Better Auth) |
+| Auth | `POST /auth/sign-up`, `POST /auth/sign-in`, `POST /auth/sign-out`, `GET /auth/me` | Public workspace creation and session handling (Better Auth) |
 | Products | `GET /products`, `POST /products`, `DELETE /products/:id` | List, add, remove a product |
 | Discovery | `POST /products/:id/discover` | Find competitor offers for a product |
 | Observations | `GET /observations`, `POST /observations` | Read offers; save an offer from the extension |
@@ -137,6 +137,7 @@ All routes are under `/api/v1`, return JSON and need a signed-in session unless 
 | --- | --- | --- |
 | Landing page | Public product page at `/` | `web/landing/` |
 | Sign-in | Retailer signs in | `web/screens/SignIn.tsx` |
+| Sign-up | Retailer creates an empty workspace | `web/screens/SignIn.tsx` |
 | Search | List and search the retailer's tracked products | `web/screens/Search.tsx` |
 | Add product | Create a product | `web/screens/AddProduct.tsx` |
 | Competitors | Offers for a product with match status; confirm, reject, remove | `web/screens/Competitors.tsx` |

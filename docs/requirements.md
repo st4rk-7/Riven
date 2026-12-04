@@ -82,7 +82,7 @@ As a retailer, I want to sign in and out of my own workspace, so that my data st
 
 - A signed-out user cannot read or change any retailer data.
 - Signing out ends the session.
-- A retailer can sign up without help from the team. *(Planned, Sprint 2; today accounts are created by the team)*
+- A retailer can sign up without help from the team. *(Implemented on the RIV-25 branch; review and deployment pending)*
 - An administrator role exists, separate from retailers. *(Planned)*
 
 ### FR-02 Products · Must · Partial

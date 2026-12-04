@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { betterAuth } from "better-auth";
+import { hashPassword } from "better-auth/crypto";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
@@ -90,6 +92,53 @@ export type AuthServices = ReturnType<typeof createAuth>;
 
 export function registerAuthRoutes(app: FastifyInstance, services: AuthServices, database: Pool) {
   const credentials = z.object({ email: z.email().max(254), password: z.string().min(1).max(128) }).strict();
+  const registration = z.object({
+    retailerName: z.string().trim().min(1).max(200),
+    email: z.email().max(254).transform((value) => value.trim().toLowerCase()),
+    password: z.string().min(12).max(128),
+  }).strict();
+  const registrationAttempts = new Map<string, { count: number; resetAt: number }>();
+  app.post("/api/v1/auth/sign-up", async (request, reply) => {
+    const now = Date.now();
+    const prior = registrationAttempts.get(request.ip);
+    const attempts = prior && prior.resetAt > now ? prior : { count: 0, resetAt: now + 60_000 };
+    attempts.count++;
+    registrationAttempts.set(request.ip, attempts);
+    if (attempts.count > 5) {
+      reply.header("retry-after", String(Math.max(1, Math.ceil((attempts.resetAt - now) / 1000))));
+      return reply.code(429).send({ code: "RATE_LIMITED", message: "Too many sign-up attempts. Try again later." });
+    }
+    const parsed = registration.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ code: "INVALID_REQUEST", message: "Provide a store name, valid email and password of at least 12 characters." });
+    const { retailerName, email, password } = parsed.data;
+    const hash = await hashPassword(password);
+    const client = await database.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query("INSERT INTO retailers (name) VALUES ($1) RETURNING id", [retailerName]);
+      const userId = randomUUID();
+      await client.query(`INSERT INTO "user" (id, name, email, "emailVerified", "retailerId") VALUES ($1, $2, $3, false, $4)`,
+        [userId, retailerName, email, rows[0].id]);
+      await client.query(`INSERT INTO "account" (id, "accountId", "providerId", "userId", password, "updatedAt") VALUES ($1, $2, 'credential', $2, $3, now())`,
+        [randomUUID(), userId, hash]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "23505") {
+        return reply.code(409).send({ code: "ACCOUNT_EXISTS", message: "This email is already registered." });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+    const response = await services.call(request, "/sign-in/email", { email, password });
+    if (!response.ok) throw new Error("Registration sign-in failed.");
+    const result = await response.json() as { user: { id: string } };
+    const identity = await services.identityOfUser(result.user.id);
+    if (!identity) throw new Error("Registered user has no retailer.");
+    services.cookies(response, reply);
+    return reply.code(201).send(identity);
+  });
   app.post("/api/v1/auth/sign-in", async (request, reply) => {
     const parsed = credentials.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ code: "INVALID_REQUEST", message: "Provide a valid email and password." });
