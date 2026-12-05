@@ -6,7 +6,7 @@ services:
   app:
     build: ..
     restart: unless-stopped
-    # Secrets (DATABASE_URL, BETTER_AUTH_SECRET) live in deploy/.env on the server only.
+    # Secrets (DATABASE_URL, BETTER_AUTH_SECRET, RESEND_API_KEY) live in deploy/.env on the server only.
     env_file: .env
     environment:
       BETTER_AUTH_URL: https://riven.sbs

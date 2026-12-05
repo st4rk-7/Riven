@@ -3,8 +3,8 @@
 Status: implemented backend contract for RIV-15; frontend and real-browser
 extension integration checks remain pending.
 
-Authentication uses Better Auth 1.7.11 and PostgreSQL. Public sign-up creates a
-new retailer workspace and its first user in one database transaction.
+Authentication uses Better Auth 1.7.11 and PostgreSQL. Public sign-up requests
+email verification; the workspace and first user are created when the link is used.
 
 Base path: /api/v1
 Request and response bodies use JSON unless stated otherwise.
@@ -51,10 +51,11 @@ Errors use this shape:
 | 400 | UNSUPPORTED_SOURCE | Source is not supported |
 | 401 | INVALID_CREDENTIALS | Email or password is incorrect |
 | 401 | UNAUTHENTICATED | Missing, invalid or expired session |
-| 409 | ACCOUNT_EXISTS | Sign-up email already has an account |
+| 400 | INVALID_TOKEN | Sign-up verification link is invalid, expired or already used |
 | 403 | FORBIDDEN_ORIGIN | Request origin is not allowed |
 | 404 | NOT_FOUND | Requested product or observation is missing or not owned by the retailer |
 | 429 | RATE_LIMITED | Too many sign-in attempts; see Retry-After |
+| 503 | SIGNUP_UNAVAILABLE | Mail sender is not configured |
 | 500 | INTERNAL_ERROR | Unexpected server failure |
 
 Messages must not expose passwords, session tokens, database details
@@ -112,15 +113,38 @@ Request:
 }
 ```
 
-Success: 201. Creates an empty retailer workspace and its first user, then sets
-an HttpOnly session cookie. The response uses the same `user` and `retailer`
-shape as sign-in. The browser never submits a retailer ID. The sign-up limiter
-allows five attempts per client IP per minute in one server process.
+Success: 202 for both a new and an existing email. No session, retailer or user
+is created yet. The response body is always:
 
-Errors: 400 `INVALID_REQUEST` for invalid fields, 409 `ACCOUNT_EXISTS` for a
-duplicate email, 429 `RATE_LIMITED` with `Retry-After`, and 403
-`FORBIDDEN_ORIGIN` for an untrusted browser origin. A failed database write
-rolls back both the retailer and user.
+```json
+{ "message": "Check your inbox to finish creating your account." }
+```
+
+A new email is queued for a single-use verification link that expires after 24 hours.
+An existing email is queued for a notice to sign in or request a password reset.
+The response waits at least one second to reduce account-enumeration timing
+differences. A separate worker sends and retries queued mail; provider latency does
+not hold up the API response. Network and database latency can still vary. The browser never
+submits a retailer ID. The sign-up limiter allows five attempts per client IP
+per minute in one server process.
+
+Errors: 400 `INVALID_REQUEST` for invalid fields, 429 `RATE_LIMITED` with
+`Retry-After`, 403 `FORBIDDEN_ORIGIN` for an untrusted browser origin, and 503
+`SIGNUP_UNAVAILABLE` when the sender is not configured. Delivery failures are
+retried without exposing the address in the public response.
+
+### POST /api/v1/auth/verify-sign-up
+
+Request:
+
+```json
+{ "token": "<single-use token from the email link>" }
+```
+
+Success: 200. Atomically consumes the unexpired token and creates the retailer,
+verified first user and credential account. Sets an HttpOnly session cookie and
+returns the same `user` and `retailer` shape as sign-in. A second use or expired
+token returns 400 `INVALID_TOKEN`. An untrusted origin returns 403.
 
 ## Current session
 

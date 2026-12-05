@@ -71,6 +71,7 @@ function RivenApp() {
   const [session, setSession] = useState<Session | null | "checking">(
     "checking",
   );
+  const [verificationError, setVerificationError] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(DEFAULT_PAGE);
   const [catalog, setCatalog] = useState<CatalogState>({
     status: "loading",
@@ -236,6 +237,16 @@ function RivenApp() {
   }
 
   useEffect(() => {
+    const token = new URLSearchParams(window.location.hash.slice(1)).get("verify");
+    if (token) {
+      // Keep the bearer token out of subsequent navigation and copied URLs.
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      api.verifySignUp(token).then(setSession, () => {
+        setVerificationError("This verification link is invalid or expired. Request a new one.");
+        setSession(null);
+      });
+      return;
+    }
     api.me().then(setSession, () => setSession(null));
   }, []);
 
@@ -307,16 +318,15 @@ function RivenApp() {
   if (session === null) {
     return (
       <SignIn
+        notice={verificationError}
         onSignUp={async (retailerName, email, password) => {
           try {
-            setSession(await api.signUp(retailerName, email, password));
-            navigate(DEFAULT_PAGE, "replace");
+            await api.signUp(retailerName, email, password);
             return null;
           } catch (error) {
-            if (error instanceof ApiError && error.status === 409) return "This email is already registered. Sign in instead.";
             if (error instanceof ApiError && error.status === 429) return "Too many attempts. Wait a minute and try again.";
             if (error instanceof ApiError && error.status === 400) return error.message;
-            return "Could not create your account. Try again.";
+            return "Could not request sign-up. Try again.";
           }
         }}
         onSignIn={async (email, password) => {

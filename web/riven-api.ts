@@ -59,7 +59,8 @@ export const api = {
   me: () => request<Session>("/auth/me"),
   signIn: (email: string, password: string) => request<Session>("/auth/sign-in", "POST", { email, password }),
   signUp: (retailerName: string, email: string, password: string) =>
-    request<Session>("/auth/sign-up", "POST", { retailerName, email, password }),
+    request<{ message: string }>("/auth/sign-up", "POST", { retailerName, email, password }),
+  verifySignUp: (token: string) => request<Session>("/auth/verify-sign-up", "POST", { token }),
   signOut: () => request<void>("/auth/sign-out", "POST"),
   products: () => request<{ products: ApiProduct[] }>("/products").then((r) => r.products),
   createProduct: (input: NewProductInput) => request<ApiProduct>("/products", "POST", input),

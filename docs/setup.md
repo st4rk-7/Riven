@@ -363,8 +363,15 @@ HTTPS certificate. The database is on Neon.
 The app is at `https://riven.sbs/app`; share that address with retailers and
 demo users. The extension talks to the API, so it is unaffected.
 
-On the server, `deploy/.env` holds only `DATABASE_URL` and
-`BETTER_AUTH_SECRET`; the compose file sets the rest. Deploy or update:
+On the server, the ignored `deploy/.env` holds `DATABASE_URL`,
+`BETTER_AUTH_SECRET`, `RESEND_API_KEY`, and `RIVEN_MAIL_FROM`. The mail key should
+have send-only access restricted to Riven's verified sending domain. Keep this
+file readable only by the deployment owner and never put its values in Git.
+Without both mail settings, public sign-up returns 503; sign-in remains available.
+With both settings, the server queues each message and a background worker sends
+it, retrying failed delivery. Keep the server running to drain the queue.
+Verify DNS and delivery before offering sign-up publicly. The compose file sets
+the remaining environment. Deploy or update:
 
 ```bash
 cd ~/Riven && git pull && cd deploy && docker compose up -d --build
@@ -376,7 +383,12 @@ clients can pick their own IP for the sign-in rate limit.
 
 ## Create a retailer account
 
-Public sign-up is available at `/app`. For team-provisioned accounts, create a
+Public sign-up is available at `/app?signup=1` after the landing-link PR is
+merged and deployed. The request shows the same inbox message for new and
+existing emails. For a new email, the single-use link expires after 24 hours
+and signs the user in after creating the workspace.
+
+For team-provisioned accounts, create a
 retailer and its sign-in account on any database, including the deployed one, with:
 
 ```powershell
