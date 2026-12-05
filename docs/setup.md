@@ -383,10 +383,10 @@ clients can pick their own IP for the sign-in rate limit.
 
 ## Create a retailer account
 
-Public sign-up is available at `/app?signup=1` after the landing-link PR is
-merged and deployed. The request shows the same inbox message for new and
-existing emails. For a new email, the single-use link expires after 24 hours
-and signs the user in after creating the workspace.
+Public sign-up opens at `/app?signup=1` after this landing link is merged and
+deployed with email delivery configured. The request shows the same inbox
+message for new and existing emails. For a new email, the single-use link
+expires after 24 hours and signs the user in after creating the workspace.
 
 For team-provisioned accounts, create a
 retailer and its sign-in account on any database, including the deployed one, with:

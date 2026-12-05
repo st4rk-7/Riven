@@ -16,7 +16,7 @@ const columns = [
       { label: "FAQ", href: "#faq" },
     ],
   },
-  { title: "App", links: [{ label: "Sign in", href: "/app" }] },
+  { title: "App", links: [{ label: "Sign in", href: "/app" }, { label: "Create account", href: "/app?signup=1" }] },
   { title: "Contact", links: [{ label: CONTACT_EMAIL, href: `mailto:${CONTACT_EMAIL}` }] },
 ];
 
@@ -39,9 +39,8 @@ export function SiteFooter() {
             ))}
           </h2>
           <div data-observe className="hiw-rise mt-10 flex gap-4 text-base">
-            {/* No public sign-up yet (accounts are created for retailers), so the main action is Sign in */}
-            <a href="/app" className="rounded-lg bg-white px-6 py-3 text-[var(--riven-black)] transition-colors hover:bg-[var(--riven-blue-mist)]">
-              Sign in
+            <a href="/app?signup=1" className="rounded-lg bg-white px-6 py-3 text-[var(--riven-black)] transition-colors hover:bg-[var(--riven-blue-mist)]">
+              Create account
             </a>
             <a href="#how-it-works" className="rounded-lg bg-[var(--riven-black)] px-6 py-3 text-white/85 transition-colors hover:text-white">
               See how it works
