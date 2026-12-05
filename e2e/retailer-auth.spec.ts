@@ -25,6 +25,14 @@ function productOnScreen(page: Page, retailer: Retailer) {
   return page.getByText(retailer.productName, { exact: true });
 }
 
+test("the landing page opens the public sign-up form", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Create account" }).first().click();
+  await expect(page).toHaveURL(/\/app\?signup=1$/);
+  await expect(page.getByText("Create your workspace", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Store name")).toBeVisible();
+});
+
 test("AT-001 valid sign-in persists across a page refresh", async ({ page, baseURL, createRetailer }, info) => {
   const retailer = await createRetailer("Alpha");
   const response = await submitSignIn(page, baseURL!, retailer.email, retailer.password);

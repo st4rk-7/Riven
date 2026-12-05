@@ -10,7 +10,7 @@ export function SignIn({ onSignIn, onSignUp }: {
   onSignIn: (email: string, password: string) => Promise<string | null>;
   onSignUp: (retailerName: string, email: string, password: string) => Promise<string | null>;
 }) {
-  const [registering, setRegistering] = useState(false);
+  const [registering, setRegistering] = useState(() => new URLSearchParams(window.location.search).get("signup") === "1");
   const [retailerName, setRetailerName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

@@ -376,7 +376,7 @@ clients can pick their own IP for the sign-in rate limit.
 
 ## Create a retailer account
 
-Public sign-up is available at `/app`. For team-provisioned accounts, create a
+Public sign-up opens at `/app?signup=1` after deployment. For team-provisioned accounts, create a
 retailer and its sign-in account on any database, including the deployed one, with:
 
 ```powershell
