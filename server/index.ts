@@ -4,18 +4,24 @@ import fastifyStatic from "@fastify/static";
 import { buildApp } from "./app.js";
 import { startScheduledCrawler } from "./crawler.js";
 import pg from "pg";
+import { registrationSecretCodec, resendRegistrationEmail, startRegistrationMailWorker } from "./registration-mail.js";
 
 if (!process.env.DATABASE_URL || !process.env.BETTER_AUTH_SECRET) {
   throw new Error("Set DATABASE_URL and BETTER_AUTH_SECRET in .env before starting the server.");
 }
 const database = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const mailSender = process.env.RESEND_API_KEY || process.env.RIVEN_MAIL_FROM
+  ? resendRegistrationEmail(process.env.RESEND_API_KEY ?? "", process.env.RIVEN_MAIL_FROM ?? "")
+  : undefined;
 const app = buildApp({ database, trustProxy: process.env.TRUST_PROXY === "true", authentication: {
   secret: process.env.BETTER_AUTH_SECRET,
   baseURL: process.env.BETTER_AUTH_URL ?? "http://127.0.0.1:3000",
   webOrigin: process.env.WEB_ORIGIN ?? "http://127.0.0.1:5173",
   extensionOrigin: process.env.RIVEN_EXTENSION_ORIGIN || undefined,
+  sendRegistrationEmail: mailSender,
 } });
-app.addHook("onClose", async () => { await database.end(); });
+let stopMailWorker: (() => void) | undefined;
+app.addHook("onClose", async () => { stopMailWorker?.(); await database.end(); });
 
 const crawlerInterval = Number(process.env.CRAWLER_INTERVAL_MS ?? 0);
 if (crawlerInterval > 0) {
@@ -38,6 +44,11 @@ try {
     host: process.env.HOST ?? "127.0.0.1",
     port: Number(process.env.PORT ?? 3000),
   });
+  if (mailSender) {
+    stopMailWorker = startRegistrationMailWorker(database, mailSender,
+      registrationSecretCodec(process.env.BETTER_AUTH_SECRET).decrypt,
+      `${new URL(process.env.WEB_ORIGIN ?? "http://127.0.0.1:5173").origin}/app#verify=`);
+  }
 } catch (error) {
   app.log.error(error);
   process.exitCode = 1;

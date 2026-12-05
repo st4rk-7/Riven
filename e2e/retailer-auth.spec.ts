@@ -33,6 +33,20 @@ test("the landing page opens the public sign-up form", async ({ page }) => {
   await expect(page.getByLabel("Store name")).toBeVisible();
 });
 
+test("sign-up request shows the same inbox message without signing in", async ({ page }) => {
+  await page.route("**/api/v1/auth/sign-up", (route) => route.fulfill({
+    status: 202, contentType: "application/json",
+    body: JSON.stringify({ message: "Check your inbox to finish creating your account." }),
+  }));
+  await page.goto("/app?signup=1");
+  await page.getByLabel("Store name").fill("Example Store");
+  await page.getByLabel("Email", { exact: true }).fill("new@example.test");
+  await page.getByLabel("Password", { exact: true }).fill("Synthetic-only-password-123");
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Check your inbox to finish creating your account.");
+  expect((await page.request.get("/api/v1/auth/me")).status()).toBe(401);
+});
+
 test("AT-001 valid sign-in persists across a page refresh", async ({ page, baseURL, createRetailer }, info) => {
   const retailer = await createRetailer("Alpha");
   const response = await submitSignIn(page, baseURL!, retailer.email, retailer.password);
