@@ -6,16 +6,18 @@ import { Field, FieldLabel } from "@coss/ui/components/field";
 import { Input } from "@coss/ui/components/input";
 
 // onSignIn resolves to an error message, or null when signed in.
-export function SignIn({ onSignIn, onSignUp }: {
+export function SignIn({ onSignIn, onSignUp, notice }: {
   onSignIn: (email: string, password: string) => Promise<string | null>;
   onSignUp: (retailerName: string, email: string, password: string) => Promise<string | null>;
+  notice?: string | null;
 }) {
-  const [registering, setRegistering] = useState(false);
+  const [registering, setRegistering] = useState(() => new URLSearchParams(window.location.search).get("signup") === "1");
   const [retailerName, setRetailerName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState(false);
 
   return (
     <div className="flex min-h-svh flex-col items-center justify-center gap-6 bg-[var(--riven-blue-mist)] px-4">
@@ -30,7 +32,7 @@ export function SignIn({ onSignIn, onSignUp }: {
           <CardDescription>{registering ? "Start tracking offers in your own workspace." : "Sign in to see your competitor offers."}</CardDescription>
         </CardHeader>
         <CardPanel>
-          <form
+          {confirmation ? <p role="status" className="text-sm">Check your inbox to finish creating your account.</p> : <form
             className="flex flex-col gap-4"
             onSubmit={async (e) => {
               e.preventDefault();
@@ -38,9 +40,13 @@ export function SignIn({ onSignIn, onSignUp }: {
               const message = registering
                 ? await onSignUp(retailerName.trim(), email.trim(), password)
                 : await onSignIn(email.trim(), password);
-              // On success this screen unmounts, so only update state on failure.
               if (message) {
                 setError(message);
+                setBusy(false);
+              } else if (registering) {
+                setError(null);
+                setPassword("");
+                setConfirmation(true);
                 setBusy(false);
               }
             }}
@@ -75,9 +81,9 @@ export function SignIn({ onSignIn, onSignUp }: {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </Field>
-            {error && (
+            {(error || notice) && (
               <p role="alert" className="text-sm text-destructive-foreground">
-                {error}
+                {error || notice}
               </p>
             )}
             <Button
@@ -87,12 +93,12 @@ export function SignIn({ onSignIn, onSignUp }: {
             >
               {busy ? (registering ? "Creating account…" : "Signing in…") : (registering ? "Create account" : "Sign in")}
             </Button>
-          </form>
+          </form>}
         </CardPanel>
       </Card>
 
       <button type="button" className="text-sm font-medium text-[var(--riven-blue-deep)] underline"
-        onClick={() => { setRegistering(!registering); setError(null); setPassword(""); }}>
+        onClick={() => { setRegistering(!registering); setConfirmation(false); setError(null); setPassword(""); }}>
         {registering ? "Already have an account? Sign in" : "New to Riven? Create an account"}
       </button>
     </div>

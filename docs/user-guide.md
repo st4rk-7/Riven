@@ -6,7 +6,7 @@ Riven shows what your competitors charge for the products you sell, and whether 
 
 ## 1. Before you start
 
-- **Account:** there is no public sign-up. The Riven team creates your account and gives you your email and password.
+- **Account:** once email delivery is enabled, select **Create account** on the landing page. Enter your store name, email and a password of at least 12 characters. Open the link sent to your email within 24 hours; it signs you in to an empty workspace. Until the verification flow is deployed, ask the Riven team for an account.
 - **Browser:** Google Chrome on a computer. The web app also works on a phone, but the extension needs desktop Chrome.
 
 ## 2. Sign in

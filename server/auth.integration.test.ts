@@ -4,6 +4,7 @@ import { hashPassword } from "better-auth/crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { buildApp } from "./app.js";
+import { deliverQueuedRegistrationEmail, registrationSecretCodec, type RegistrationEmail } from "./registration-mail.js";
 // @ts-expect-error The standalone migration runner is JavaScript.
 import { migrate } from "../scripts/migrate.mjs";
 
@@ -21,6 +22,16 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
   let app: ReturnType<typeof buildApp>;
   let verifiedTestDatabase = false;
   let loginNumber = 0;
+  const sentMail: RegistrationEmail[] = [];
+  const authWithMail = { ...config, sendRegistrationEmail: async (message: RegistrationEmail) => { sentMail.push(message); } };
+  const verificationBase = `${config.webOrigin}/app#verify=`;
+  async function flushMail(send = authWithMail.sendRegistrationEmail) {
+    const decrypt = registrationSecretCodec(config.secret).decrypt;
+    for (let count = 0; count < 20; count++) {
+      if (!await deliverQueuedRegistrationEmail(database, send, decrypt, verificationBase)) return;
+    }
+    throw new Error("Registration outbox did not drain.");
+  }
   function headers(cookie?: string) { return { origin: config.webOrigin, ...(cookie ? { cookie } : {}) }; }
   async function login(account = a) {
     const response = await app.inject({ method: "POST", url: "/api/v1/auth/sign-in", headers: headers(),
@@ -49,7 +60,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       await database.query("INSERT INTO products (id, retailer_id, name, item_id) VALUES ($1, $2, $3, $4)",
         [account.product, account.retailer, account === a ? offer.productName : "Other product", account === a ? offer.itemId : "B000000001"]);
     }
-    app = buildApp({ logger: false, database, authentication: config });
+    app = buildApp({ logger: false, database, authentication: authWithMail });
     await app.ready();
   }, 30000);
   afterAll(async () => {
@@ -77,21 +88,102 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     }
     expect((await app.inject({ method: "POST", url: "/api/v1/auth/sign-in", headers: headers(), payload: {} })).statusCode).toBe(400);
   });
-  test("public sign-up creates an isolated retailer and a usable session", async () => {
+  test("verification creates an isolated workspace only once, after the email link is opened", async () => {
     const email = `${randomUUID()}@example.test`;
-    const signup = () => app.inject({ method: "POST", url: "/api/v1/auth/sign-up", headers: headers(), remoteAddress: "127.0.5.1",
-      payload: { retailerName: "New store", email, password } });
-    const created = await signup();
-    expect(created.statusCode).toBe(201);
-    expect(created.json()).toMatchObject({ user: { name: "New store" }, retailer: { name: "New store" } });
-    const cookie = String(created.headers["set-cookie"]).split(";")[0];
+    const signup = (address: string, remoteAddress: string) => app.inject({ method: "POST", url: "/api/v1/auth/sign-up",
+      headers: headers(), remoteAddress, payload: { retailerName: "New store", email: address, password } });
+    const mailCountBefore = sentMail.length;
+    const started = Date.now();
+    const requested = await signup(email, "127.0.5.1");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(requested.statusCode).toBe(202);
+    expect(requested.json()).toEqual({ message: "Check your inbox to finish creating your account." });
+    expect(requested.headers["set-cookie"]).toBeUndefined();
+    expect(sentMail).toHaveLength(mailCountBefore);
+    expect((await app.inject({ url: "/api/v1/auth/me", headers: headers() })).statusCode).toBe(401);
+    expect((await database.query('SELECT id FROM "user" WHERE email = $1', [email])).rowCount).toBe(0);
+    const { rows: [pending] } = await database.query("SELECT expires_at FROM pending_signups WHERE email = $1", [email]);
+    expect(new Date(pending.expires_at).getTime() - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
+    await flushMail();
+    expect(sentMail.at(-1)).toMatchObject({ kind: "verify", to: email });
+    const verificationUrl = (sentMail.at(-1) as Extract<RegistrationEmail, { kind: "verify" }>).verificationUrl;
+    const token = new URLSearchParams(new URL(verificationUrl).hash.slice(1)).get("verify");
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const verified = await app.inject({ method: "POST", url: "/api/v1/auth/verify-sign-up", headers: headers(),
+      payload: { token } });
+    expect(verified.statusCode).toBe(200);
+    expect(verified.json()).toMatchObject({ user: { name: "New store" }, retailer: { name: "New store" } });
+    const cookie = String(verified.headers["set-cookie"]).split(";")[0];
     const own = await app.inject({ url: "/api/v1/products", headers: headers(cookie) });
     expect(own.statusCode).toBe(200);
     expect(own.json().products).toEqual([]);
     const other = await app.inject({ url: "/api/v1/products", headers: headers(await login(a)) });
     expect(other.json().products.some((row: { id: string }) => row.id === a.product)).toBe(true);
-    expect((await signup()).statusCode).toBe(409);
-    await database.query("DELETE FROM retailers WHERE id = $1", [created.json().retailer.id]);
+    expect((await app.inject({ method: "POST", url: "/api/v1/auth/verify-sign-up", headers: headers(),
+      payload: { token } })).statusCode).toBe(400);
+
+    const duplicateStarted = Date.now();
+    const duplicate = await signup(email, "127.0.5.2");
+    expect(Date.now() - duplicateStarted).toBeGreaterThanOrEqual(900);
+    expect(duplicate.statusCode).toBe(requested.statusCode);
+    expect(duplicate.json()).toEqual(requested.json());
+    expect(duplicate.headers["set-cookie"]).toBeUndefined();
+    await flushMail();
+    expect(sentMail.at(-1)).toEqual({ kind: "existing", to: email });
+    await database.query("DELETE FROM retailers WHERE id = $1", [verified.json().retailer.id]);
+  });
+  test("an expired verification link creates no retailer or user", async () => {
+    const email = `${randomUUID()}@example.test`;
+    const requested = await app.inject({ method: "POST", url: "/api/v1/auth/sign-up", headers: headers(),
+      remoteAddress: "127.0.5.8", payload: { retailerName: "Expired store", email, password } });
+    expect(requested.statusCode).toBe(202);
+    await flushMail();
+    const url = (sentMail.at(-1) as Extract<RegistrationEmail, { kind: "verify" }>).verificationUrl;
+    const token = new URLSearchParams(new URL(url).hash.slice(1)).get("verify");
+    await database.query("UPDATE pending_signups SET expires_at = now() - interval '1 second' WHERE email = $1", [email]);
+    expect((await app.inject({ method: "POST", url: "/api/v1/auth/verify-sign-up", headers: headers(),
+      payload: { token } })).statusCode).toBe(400);
+    expect((await database.query('SELECT id FROM "user" WHERE email = $1', [email])).rowCount).toBe(0);
+    await database.query("DELETE FROM pending_signups WHERE email = $1", [email]);
+  });
+  test("sign-up is unavailable without a sender for every valid address", async () => {
+    const withoutMail = buildApp({ logger: false, database, authentication: config });
+    try {
+      for (const email of [a.email, `${randomUUID()}@example.test`]) {
+        const response = await withoutMail.inject({ method: "POST", url: "/api/v1/auth/sign-up",
+          headers: headers(), remoteAddress: "127.0.5.9",
+          payload: { retailerName: "Store", email, password } });
+        expect(response.statusCode).toBe(503);
+        expect(response.json()).toEqual({ code: "SIGNUP_UNAVAILABLE", message: "Sign-up is temporarily unavailable." });
+      }
+    } finally { await withoutMail.close(); }
+  });
+  test("a delivery failure does not reveal account existence in the response", async () => {
+    const undeliverable = buildApp({ logger: false, database, authentication: {
+      ...config, sendRegistrationEmail: async () => { throw new Error("Synthetic mail outage"); },
+    } });
+    const email = `${randomUUID()}@example.test`;
+    try {
+      const request = (address: string, remoteAddress: string) => undeliverable.inject({ method: "POST",
+        url: "/api/v1/auth/sign-up", headers: headers(), remoteAddress,
+        payload: { retailerName: "Store", email: address, password } });
+      const first = await request(email, "127.0.5.10");
+      const second = await request(a.email, "127.0.5.11");
+      expect(first.statusCode).toBe(202);
+      expect(second.statusCode).toBe(202);
+      expect(first.json()).toEqual(second.json());
+      expect(first.headers["set-cookie"]).toBeUndefined();
+      expect(second.headers["set-cookie"]).toBeUndefined();
+      const queued = await database.query("SELECT kind FROM registration_mail_outbox WHERE email = ANY($1::text[])", [[email, a.email]]);
+      expect(queued.rows.map((row) => row.kind).sort()).toEqual(["existing", "verify"]);
+      const failedSend = async (_message: RegistrationEmail) => { throw new Error("Synthetic mail outage"); };
+      expect(await deliverQueuedRegistrationEmail(database, failedSend, registrationSecretCodec(config.secret).decrypt, verificationBase)).toBe(true);
+      expect((await database.query("SELECT count(*)::int AS count FROM registration_mail_outbox WHERE email = ANY($1::text[])", [[email, a.email]])).rows[0].count).toBe(2);
+    } finally {
+      await database.query("DELETE FROM pending_signups WHERE email = $1", [email]);
+      await database.query("DELETE FROM registration_mail_outbox WHERE email = ANY($1::text[])", [[email, a.email]]);
+      await undeliverable.close();
+    }
   });
   test("sign-up rejects malformed input, cross-site requests and excessive attempts", async () => {
     const request = (payload: Record<string, string>, remoteAddress: string, origin = config.webOrigin) => app.inject({
@@ -161,7 +253,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect(attempts[0].reason).toContain("price");
     expect(attempts[1]).toMatchObject({ status: "ok", productId: a.product, reason: null });
     await app.close();
-    app = buildApp({ logger: false, database, authentication: config });
+    app = buildApp({ logger: false, database, authentication: authWithMail });
     expect((await app.inject({ url: "/api/v1/observations", headers: headers(cookie) })).json()[0].id).toBe(created.json().id);
     const otherList = (await app.inject({ url: "/api/v1/observations", headers: headers(other) })).json();
     expect(otherList.map((o: { id: string }) => o.id)).toEqual([unlinked.json().id]);
