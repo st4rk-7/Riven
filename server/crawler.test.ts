@@ -265,6 +265,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
     }
   });
 
+  it("runs the scheduled fallback when the polling interval is enabled", async () => {
+    await database.query("UPDATE products SET next_check_at = now() - interval '1 hour' WHERE id = $1", [productA]);
+    const stop = startScheduledCrawler(database, 20, {
+      host: "www.amazon.co.uk", baseUrl: `http://127.0.0.1:${mockPort}/dp`,
+      allowedHosts: ["127.0.0.1"], timeoutSecs: 2,
+    });
+    try {
+      await expect.poll(async () => {
+        const { rows: [row] } = await database.query(
+          "SELECT next_check_at > now() AS completed FROM products WHERE id = $1", [productA],
+        );
+        return row.completed;
+      }, { timeout: 4000 }).toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
   it("can start and stop scheduled crawler without throwing", () => {
     const stop = startScheduledCrawler(database, 100000);
     expect(typeof stop).toBe("function");
