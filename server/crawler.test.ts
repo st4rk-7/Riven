@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { log } from "crawlee";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { crawlListing, crawlRetailerProducts, startScheduledCrawler } from "./crawler.js";
+import { crawlListing, crawlNextDueProduct, crawlRetailerProducts, startScheduledCrawler } from "./crawler.js";
 import { saveObservation } from "./save-observation.js";
 import { searchAmazonCandidates } from "./discovery.js";
 // @ts-expect-error The standalone migration runner is JavaScript.
@@ -206,6 +206,62 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
       expect(rows.map((r) => r.price)).toEqual([null, "18.01", "17.50"]);
     } finally {
       await database.query("DELETE FROM retailers WHERE id = $1", [retailer]);
+    }
+  });
+
+  it("claims the overdue product once and skips paused and future products", async () => {
+    const pausedProduct = randomUUID();
+    const ebayProduct = randomUUID();
+    await database.query(
+      `INSERT INTO products (id, retailer_id, name, item_id, check_every_hours, next_check_at)
+       VALUES ($1, $2, 'Paused book', 'B000000002', NULL, NULL),
+              ($3, $2, 'eBay listing', '123456789012', 6, now() - interval '2 hours')`,
+      [pausedProduct, retailerA, ebayProduct],
+    );
+    try {
+      await database.query(
+        `UPDATE products
+            SET check_every_hours = 6,
+                next_check_at = CASE WHEN id = $1 THEN now() - interval '1 hour'
+                                     ELSE now() + interval '1 day' END
+          WHERE id IN ($1, $2)`,
+        [productA, productB],
+      );
+      const options = {
+        host: "www.amazon.co.uk", baseUrl: `http://127.0.0.1:${mockPort}/dp`,
+        allowedHosts: ["127.0.0.1"], timeoutSecs: 5,
+      };
+      const connection = await database.connect();
+      try {
+        await connection.query("BEGIN");
+        await connection.query("SELECT id FROM products WHERE id = $1 FOR NO KEY UPDATE", [productA]);
+        expect(await crawlNextDueProduct(database, options)).toBeNull();
+      } finally {
+        await connection.query("ROLLBACK");
+        connection.release();
+      }
+
+      const countAttempts = async () => {
+        const { rows: [row] } = await database.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM attempts WHERE product_id = $1", [productA],
+        );
+        return row.count;
+      };
+      const before = await countAttempts();
+      const results = await Promise.all([
+        crawlNextDueProduct(database, options),
+        crawlNextDueProduct(database, options),
+      ]);
+      expect(results).toEqual(expect.arrayContaining([productA, null]));
+      expect(await countAttempts()).toBe(before + 1);
+      const { rows: [schedule] } = await database.query(
+        `SELECT next_check_at BETWEEN now() + interval '5 hours 59 minutes'
+                                  AND now() + interval '6 hours 1 minute' AS advanced
+           FROM products WHERE id = $1`, [productA],
+      );
+      expect(schedule.advanced).toBe(true);
+    } finally {
+      await database.query("DELETE FROM products WHERE id IN ($1, $2)", [pausedProduct, ebayProduct]);
     }
   });
 

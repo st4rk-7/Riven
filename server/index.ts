@@ -20,14 +20,14 @@ const app = buildApp({ database, trustProxy: process.env.TRUST_PROXY === "true",
   extensionOrigin: process.env.RIVEN_EXTENSION_ORIGIN || undefined,
   sendRegistrationEmail: mailSender,
 } });
-let stopMailWorker: (() => void) | undefined;
-app.addHook("onClose", async () => { stopMailWorker?.(); await database.end(); });
-
 const crawlerInterval = Number(process.env.CRAWLER_INTERVAL_MS ?? 0);
-if (crawlerInterval > 0) {
-  const stopCrawler = startScheduledCrawler(database, crawlerInterval);
-  app.addHook("onClose", async () => { stopCrawler(); });
-}
+const stopCrawler = startScheduledCrawler(database, crawlerInterval);
+let stopMailWorker: (() => void) | undefined;
+app.addHook("onClose", async () => {
+  stopCrawler();
+  stopMailWorker?.();
+  await database.end();
+});
 
 // Production: serve the built website from the same address as the API.
 const webDist = fileURLToPath(new URL("../web/dist", import.meta.url));

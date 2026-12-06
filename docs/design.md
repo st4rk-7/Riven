@@ -67,7 +67,7 @@ Two fetchers feed one save path.
 
 | Fetcher | Trigger | Fetch | Parse |
 | --- | --- | --- | --- |
-| Server crawler | Fixed interval for all products (`CRAWLER_INTERVAL_MS`, off when 0), or `POST /api/v1/crawl` | Plain `fetch`, 15-second timeout | Server, `server/sources/amazon.ts` |
+| Server crawler | Per-product due times. `CRAWLER_INTERVAL_MS` controls how often the worker polls PostgreSQL (off when 0). Use `POST /api/v1/crawl` for an immediate manual check. | Plain `fetch`, 15-second timeout | Server, `server/sources/amazon.ts` |
 | Extension | The retailer opens the extension on an Amazon product page | The retailer's own browser | Extension, using the same `amazon.ts` parser |
 
 Every check writes an attempt (`ok`, `blocked` or `failed`) in the same transaction as any observation. An observation is written only when the offer validates. Earlier observations are never changed by a failure.
