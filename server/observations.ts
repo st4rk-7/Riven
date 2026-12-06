@@ -10,6 +10,7 @@ import {
   type ExtensionOffer,
   ExtensionOfferSchema,
 } from "../shared/collected-observation.js";
+import { offerUrl } from "../shared/offer-url.js";
 import { saveObservation, sourceOf } from "./save-observation.js";
 import { extractOffer, type MatchedRules } from "./sources/extract.js";
 import { siteForHost } from "./sources/sites.js";
@@ -86,6 +87,36 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
       return reply.code(422).send({ code: "UNREADABLE_PAGE", message: reason });
     }
     return reply.code(201).send(await saveExtensionOffer(retailerId, offer, rules));
+  });
+
+  app.get("/api/v1/listings/due", async () => {
+    // The signed-in extension receives public URLs only. Keep tracking and match decisions private.
+    const { rows } = await database.query<{ source: string; item_id: string }>(
+      `WITH tracked AS (
+         SELECT DISTINCT ON (o.product_id, o.source, o.item_id)
+           o.source, o.item_id, o.match_status,
+           GREATEST(p.extension_check_from,
+             max(o.observed_at) FILTER (WHERE o.collected_via = 'extension')
+               OVER (PARTITION BY o.product_id, o.source, o.item_id)
+               + p.check_every_hours * interval '1 hour') AS due_at
+         FROM observations o
+         JOIN products p ON p.id = o.product_id AND p.retailer_id = o.retailer_id
+         WHERE p.check_every_hours IS NOT NULL AND p.extension_check_from <= now()
+           AND ((o.source IN ('Amazon UK', 'Amazon SG', 'Amazon US') AND o.item_id ~ '^[A-Z0-9]{10}$')
+             OR (o.source IN ('eBay UK', 'eBay US') AND o.item_id ~ '^[0-9]{12}(:[0-9]{1,20})?$'))
+         ORDER BY o.product_id, o.source, o.item_id, o.observed_at DESC, o.id
+       )
+       SELECT source, item_id FROM tracked
+       WHERE match_status = 'confirmed' AND due_at <= now()
+       GROUP BY source, item_id
+       ORDER BY min(due_at), source, item_id
+       LIMIT 30`,
+    );
+    const listings = rows.flatMap(({ source, item_id }) => {
+      const url = offerUrl(source, item_id);
+      return url ? [{ url }] : [];
+    });
+    return { listings };
   });
 
   app.get("/api/v1/observations", async (request) => {

@@ -71,7 +71,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
   });
 
   test("rejects signed-out reads and writes", async () => {
-    for (const resource of ["products", "observations", "attempts", "auth/me"]) {
+    for (const resource of ["products", "observations", "attempts", "listings/due", "auth/me"]) {
       expect((await app.inject(`/api/v1/${resource}`)).statusCode).toBe(401);
     }
     for (const resource of ["observations", "attempts"]) {
@@ -231,6 +231,49 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       nextCheckAt: null,
     });
   });
+  test("returns only public URLs for confirmed due listings across accounts", async () => {
+    const reader = await login(a);
+    const products = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [due, duplicate, paused, future] = products;
+    await database.query(
+      `INSERT INTO products (id, retailer_id, name, check_every_hours, next_check_at, extension_check_from)
+       VALUES ($1, $5, 'Due', 6, now() + interval '6 hours', now() - interval '1 hour'),
+              ($2, $6, 'Also tracked', 6, now() + interval '6 hours', now() - interval '1 hour'),
+              ($3, $5, 'Paused', NULL, NULL, NULL),
+              ($4, $5, 'Future', 6, now() + interval '6 hours', now() + interval '1 hour')`,
+      [...products, b.retailer, a.retailer],
+    );
+    async function addListing(product: string, retailer: string, item: string, via: string, status = "confirmed") {
+      await database.query(
+        `INSERT INTO observations (retailer_id, product_id, source, item_id, product_name, availability, match_status,
+                                   collected_via, observed_at)
+         VALUES ($1, $2, 'eBay UK', $3, 'Listing', 'unknown', $4, $5,
+                 CASE WHEN $5 = 'extension' THEN now() - interval '5 minutes' ELSE now() - interval '2 hours' END)`,
+        [retailer, product, item, status, via],
+      );
+    }
+    try {
+      await addListing(due, b.retailer, "389832446625:123456789012", "crawler");
+      await addListing(duplicate, a.retailer, "389832446625:123456789012", "crawler");
+      await addListing(due, b.retailer, "389832446626", "crawler");
+      await addListing(paused, b.retailer, "389832446627", "crawler");
+      await addListing(future, b.retailer, "389832446628", "crawler");
+      await addListing(due, b.retailer, "389832446629", "extension");
+      await addListing(due, b.retailer, "389832446630", "crawler", "mismatch");
+
+      const response = await app.inject({ url: "/api/v1/listings/due",
+        headers: { origin: config.extensionOrigin, cookie: reader } });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ listings: [
+        { url: "https://www.ebay.co.uk/itm/389832446625?var=123456789012" },
+        { url: "https://www.ebay.co.uk/itm/389832446626" },
+      ] });
+    } finally {
+      await database.query("DELETE FROM observations WHERE product_id = ANY($1::text[])", [products]);
+      await database.query("DELETE FROM products WHERE id = ANY($1::text[])", [products]);
+    }
+  });
+
   test("persists observations, scopes matching and records supported-source sends", async () => {
     const cookie = await login();
     const other = await login(b);

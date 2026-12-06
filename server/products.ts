@@ -131,7 +131,8 @@ export function registerProductRoutes(app: FastifyInstance, database: Pool) {
            next_check_at = CASE
              WHEN $1::smallint IS NULL THEN NULL
              ELSE now() + make_interval(hours => $1::integer)
-           END
+           END,
+           extension_check_from = now() + make_interval(hours => $1::integer)
        WHERE id = $2 AND retailer_id = $3
        RETURNING check_every_hours AS "checkEveryHours",
                  next_check_at AS "nextCheckAt"`,
