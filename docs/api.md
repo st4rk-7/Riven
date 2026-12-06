@@ -288,15 +288,16 @@ or belongs to another retailer.
 
 ### GET /api/v1/listings/due
 
-Requires a valid session. Returns up to 30 distinct public Amazon or eBay listing
-URLs for confirmed listings due for an extension check. Scheduling uses a
-separate start time from the server crawler. A recent extension observation
-linked to the product postpones that listing until its next interval.
+Requires a valid session. Claims up to six distinct public Amazon or eBay listing
+URLs for confirmed listings due for an extension check. A URL is reserved across
+accounts for up to five minutes. A successful extension submission releases the
+reservation and defers the next check according to each tracking product's interval.
+An incomplete check becomes eligible again when the reservation expires.
 
 Success: 200 with `{ "listings": [{ "url": "https://www.ebay.co.uk/itm/389832446625" }] }`.
 If no listings are due, `listings` is empty. The response includes no retailer
-or product identifiers. Reading the endpoint does not reserve the listings.
-Sharing the collected readings between retailers is tracked separately in RIV-44.
+or product identifiers. Sharing the collected readings between retailers is tracked
+separately in RIV-44.
 
 ### GET /api/v1/observations
 

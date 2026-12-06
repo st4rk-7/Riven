@@ -231,8 +231,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       nextCheckAt: null,
     });
   });
-  test("returns only public URLs for confirmed due listings across accounts", async () => {
+  test("reserves due public URLs across accounts until a check succeeds or the claim expires", async () => {
     const reader = await login(a);
+    const otherReader = await login(b);
     const products = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const [due, duplicate, paused, future] = products;
     await database.query(
@@ -261,15 +262,46 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       await addListing(due, b.retailer, "389832446629", "extension");
       await addListing(due, b.retailer, "389832446630", "crawler", "mismatch");
 
-      const response = await app.inject({ url: "/api/v1/listings/due",
-        headers: { origin: config.extensionOrigin, cookie: reader } });
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ listings: [
-        { url: "https://www.ebay.co.uk/itm/389832446625?var=123456789012" },
-        { url: "https://www.ebay.co.uk/itm/389832446626" },
-      ] });
+      const claim = (cookie: string) => app.inject({ url: "/api/v1/listings/due",
+        headers: { origin: config.extensionOrigin, cookie } });
+      const responses = await Promise.all([claim(reader), claim(otherReader)]);
+      expect(responses.map((response) => response.statusCode)).toEqual([200, 200]);
+      const listings = responses.flatMap((response) => response.json<{ listings: { url: string }[] }>().listings);
+      const variantUrl = "https://www.ebay.co.uk/itm/389832446625?var=123456789012";
+      const checkedUrl = "https://www.ebay.co.uk/itm/389832446626";
+      expect(listings).toHaveLength(2);
+      expect(listings).toEqual(expect.arrayContaining([{ url: variantUrl }, { url: checkedUrl }]));
+      expect((await claim(otherReader)).json()).toEqual({ listings: [] });
+
+      const submitted = await app.inject({ method: "POST", url: "/api/v1/observations", headers: headers(reader),
+        payload: { ...offer, pageUrl: checkedUrl, itemId: "389832446626" } });
+      expect(submitted.statusCode).toBe(201);
+      const { rows: [completed] } = await database.query(
+        `SELECT reserved_until IS NULL AS released, checked_at IS NOT NULL AS checked
+           FROM extension_listing_claims WHERE source = 'eBay UK' AND item_id = '389832446626'`,
+      );
+      expect(completed).toEqual({ released: true, checked: true });
+
+      await database.query(
+        `UPDATE extension_listing_claims SET reserved_until = now() - interval '1 minute'
+          WHERE source = 'eBay UK' AND item_id = '389832446625:123456789012'`,
+      );
+      expect((await claim(otherReader)).json()).toEqual({ listings: [{ url: variantUrl }] });
+
+      for (let index = 631; index <= 637; index++) {
+        await addListing(due, b.retailer, `389832446${index}`, "crawler");
+      }
+      expect((await claim(reader)).json().listings).toHaveLength(6);
+      expect((await claim(otherReader)).json().listings).toHaveLength(1);
     } finally {
-      await database.query("DELETE FROM observations WHERE product_id = ANY($1::text[])", [products]);
+      await database.query(
+        `DELETE FROM extension_listing_claims WHERE source = 'eBay UK' AND item_id LIKE '389832446%'`,
+      );
+      await database.query(
+        `DELETE FROM observations WHERE product_id = ANY($1::text[])
+          OR (retailer_id = $2 AND source = 'eBay UK' AND item_id = '389832446626')`, [products, a.retailer],
+      );
+      await database.query("DELETE FROM attempts WHERE retailer_id = $1 AND source = 'eBay UK'", [a.retailer]);
       await database.query("DELETE FROM products WHERE id = ANY($1::text[])", [products]);
     }
   });

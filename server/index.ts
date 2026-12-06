@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import { buildApp } from "./app.js";
-import { startScheduledCrawler } from "./crawler.js";
 import pg from "pg";
 import { registrationSecretCodec, resendRegistrationEmail, startRegistrationMailWorker } from "./registration-mail.js";
 
@@ -20,11 +19,9 @@ const app = buildApp({ database, trustProxy: process.env.TRUST_PROXY === "true",
   extensionOrigin: process.env.RIVEN_EXTENSION_ORIGIN || undefined,
   sendRegistrationEmail: mailSender,
 } });
-const crawlerInterval = Number(process.env.CRAWLER_INTERVAL_MS ?? 0);
-const stopCrawler = startScheduledCrawler(database, crawlerInterval);
+// Amazon and eBay scheduled checks are dispatched to the extension.
 let stopMailWorker: (() => void) | undefined;
 app.addHook("onClose", async () => {
-  stopCrawler();
   stopMailWorker?.();
   await database.end();
 });

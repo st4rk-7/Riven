@@ -52,6 +52,12 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
       await connection.query("BEGIN");
       const observation = await saveObservation(connection, retailerId, offer, sourceOf(pageUrl)!, "extension", new Date(), rules);
       await recordAttempt(retailerId, { productId: observation.productId, source: observation.source, status: "ok", reason: null }, connection);
+      await connection.query(
+        `UPDATE extension_listing_claims
+            SET checked_at = GREATEST(checked_at, $3::timestamptz), reserved_until = NULL
+          WHERE source = $1 AND item_id = $2`,
+        [observation.source, observation.itemId, observation.observedAt],
+      );
       await connection.query("COMMIT");
       return observation;
     } catch (error) {
@@ -96,21 +102,38 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
          SELECT DISTINCT ON (o.product_id, o.source, o.item_id)
            o.source, o.item_id, o.match_status,
            GREATEST(p.extension_check_from,
-             max(o.observed_at) FILTER (WHERE o.collected_via = 'extension')
-               OVER (PARTITION BY o.product_id, o.source, o.item_id)
+             GREATEST(claim.checked_at,
+               max(o.observed_at) FILTER (WHERE o.collected_via = 'extension')
+                 OVER (PARTITION BY o.product_id, o.source, o.item_id))
                + p.check_every_hours * interval '1 hour') AS due_at
          FROM observations o
          JOIN products p ON p.id = o.product_id AND p.retailer_id = o.retailer_id
+         LEFT JOIN extension_listing_claims claim ON claim.source = o.source AND claim.item_id = o.item_id
          WHERE p.check_every_hours IS NOT NULL AND p.extension_check_from <= now()
+           AND (claim.reserved_until IS NULL OR claim.reserved_until <= now())
            AND ((o.source IN ('Amazon UK', 'Amazon SG', 'Amazon US') AND o.item_id ~ '^[A-Z0-9]{10}$')
              OR (o.source IN ('eBay UK', 'eBay US') AND o.item_id ~ '^[0-9]{12}(:[0-9]{1,20})?$'))
          ORDER BY o.product_id, o.source, o.item_id, o.observed_at DESC, o.id
+       ), batch AS (
+         SELECT tracked.source, tracked.item_id, claim.checked_at, min(tracked.due_at) AS due_at
+         FROM tracked
+         LEFT JOIN extension_listing_claims claim
+           ON claim.source = tracked.source AND claim.item_id = tracked.item_id
+         WHERE tracked.match_status = 'confirmed' AND tracked.due_at <= now()
+         GROUP BY tracked.source, tracked.item_id, claim.checked_at
+         ORDER BY due_at, tracked.source, tracked.item_id
+         LIMIT 6
+       ), claimed AS (
+         INSERT INTO extension_listing_claims (source, item_id, reserved_until, checked_at)
+         SELECT source, item_id, now() + interval '5 minutes', checked_at
+         FROM batch ORDER BY source, item_id
+         ON CONFLICT (source, item_id) DO UPDATE SET reserved_until = EXCLUDED.reserved_until
+         WHERE (extension_listing_claims.reserved_until IS NULL OR extension_listing_claims.reserved_until <= now())
+           AND extension_listing_claims.checked_at IS NOT DISTINCT FROM EXCLUDED.checked_at
+         RETURNING source, item_id
        )
-       SELECT source, item_id FROM tracked
-       WHERE match_status = 'confirmed' AND due_at <= now()
-       GROUP BY source, item_id
-       ORDER BY min(due_at), source, item_id
-       LIMIT 30`,
+       SELECT claimed.source, claimed.item_id FROM claimed JOIN batch USING (source, item_id)
+       ORDER BY batch.due_at, claimed.source, claimed.item_id`,
     );
     const listings = rows.flatMap(({ source, item_id }) => {
       const url = offerUrl(source, item_id);
