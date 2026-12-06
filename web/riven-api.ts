@@ -14,6 +14,7 @@ export type NewProductInput = { url: string } | { name: string; brand: string };
 
 export type ApiObservation = {
   id: string;
+  trackingId?: string;
   productId: string | null;
   itemId: string;
   productName: string;

@@ -330,7 +330,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const unsupported = await app.inject({ method: "POST", url: "/api/v1/observations", headers: headers(cookie), payload: { ...offer, pageUrl: "https://example.com/item" } });
     expect(unsupported.json().code).toBe("UNSUPPORTED_SOURCE");
     const list = (await app.inject({ url: `/api/v1/observations?retailer_id=${b.retailer}`, headers: headers(cookie) })).json();
-    expect(list.map((o: { id: string }) => o.id)).toEqual([created.json().id]);
+    expect(list.filter((reading: { trackingId?: string }) => !reading.trackingId)
+      .map((reading: { id: string }) => reading.id)).toEqual([created.json().id]);
+    expect(list.every((reading: { productId: string }) => reading.productId === a.product)).toBe(true);
     const attempts = (await app.inject({ url: "/api/v1/attempts", headers: headers(cookie) })).json();
     expect(attempts).toHaveLength(2);
     expect(attempts[0]).toMatchObject({ status: "failed" });
@@ -338,7 +340,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect(attempts[1]).toMatchObject({ status: "ok", productId: a.product, reason: null });
     await app.close();
     app = buildApp({ logger: false, database, authentication: authWithMail });
-    expect((await app.inject({ url: "/api/v1/observations", headers: headers(cookie) })).json()[0].id).toBe(created.json().id);
+    const reopened = (await app.inject({ url: "/api/v1/observations", headers: headers(cookie) })).json();
+    expect(reopened.find((reading: { trackingId?: string }) => !reading.trackingId).id).toBe(created.json().id);
     const otherList = (await app.inject({ url: "/api/v1/observations", headers: headers(other) })).json();
     expect(otherList.map((o: { id: string }) => o.id)).toEqual([unlinked.json().id]);
   });

@@ -390,8 +390,11 @@ separately in RIV-44.
 
 ### GET /api/v1/observations
 
-Requires a valid session.
-Returns only the signed-in retailer's observations, newest first.
+Requires a valid session. Returns the signed-in retailer's observations and public
+readings for the listings they track, newest first. For a shared reading,
+`productId` and `matchStatus` belong to the signed-in retailer. Its optional
+`trackingId` is the retailer's observation ID for match and removal requests.
+Other retailers' tracking records, identifiers, and decisions stay private.
 
 Success: 200.
 

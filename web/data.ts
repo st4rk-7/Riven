@@ -27,7 +27,7 @@ export type Offer = {
   collectedVia: ApiObservation["collectedVia"];
   freshness?: ApiObservation["freshness"];
   history: PricePoint[];
-  // Every observation of this listing; `id` is the newest, so an open page can still find its offer after a new send.
+  // Keep reading IDs for older links. Use the local tracking ID for match and remove actions.
   observationIds: string[];
 };
 
@@ -59,7 +59,7 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
       continue;
     }
     listings.set(listingKey, {
-      id: o.id,
+      id: o.trackingId ?? o.id,
       seller: o.seller ?? "Unknown seller",
       productName: o.productName,
       url: offerUrl(o.source, o.itemId),
