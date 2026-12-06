@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
-import { buildApp } from "./app.js";
 import { startScheduledCrawler } from "./crawler.js";
+import { buildApp } from "./app.js";
 import pg from "pg";
 import { registrationSecretCodec, resendRegistrationEmail, startRegistrationMailWorker } from "./registration-mail.js";
 
@@ -20,14 +20,14 @@ const app = buildApp({ database, trustProxy: process.env.TRUST_PROXY === "true",
   extensionOrigin: process.env.RIVEN_EXTENSION_ORIGIN || undefined,
   sendRegistrationEmail: mailSender,
 } });
+// Deployments can explicitly enable the Amazon server fallback. eBay stays extension-only.
+const stopCrawler = startScheduledCrawler(database, Number(process.env.CRAWLER_INTERVAL_MS ?? 0));
 let stopMailWorker: (() => void) | undefined;
-app.addHook("onClose", async () => { stopMailWorker?.(); await database.end(); });
-
-const crawlerInterval = Number(process.env.CRAWLER_INTERVAL_MS ?? 0);
-if (crawlerInterval > 0) {
-  const stopCrawler = startScheduledCrawler(database, crawlerInterval);
-  app.addHook("onClose", async () => { stopCrawler(); });
-}
+app.addHook("onClose", async () => {
+  stopCrawler();
+  stopMailWorker?.();
+  await database.end();
+});
 
 // Production: serve the built website from the same address as the API.
 const webDist = fileURLToPath(new URL("../web/dist", import.meta.url));

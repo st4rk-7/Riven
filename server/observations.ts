@@ -10,10 +10,11 @@ import {
   type ExtensionOffer,
   ExtensionOfferSchema,
 } from "../shared/collected-observation.js";
+import { offerUrl } from "../shared/offer-url.js";
 import { saveObservation, sourceOf } from "./save-observation.js";
 import { extractOffer, type MatchedRules } from "./sources/extract.js";
 import { siteForHost } from "./sources/sites.js";
-import { crawlRetailerProducts } from "./crawler.js";
+import { crawlRetailerProducts, defaultAmazonHost, sourceNameForHost } from "./crawler.js";
 import { discoverProductCompetitors } from "./discovery.js";
 
 export function registerObservationRoutes(app: FastifyInstance, database: Pool) {
@@ -51,6 +52,12 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
       await connection.query("BEGIN");
       const observation = await saveObservation(connection, retailerId, offer, sourceOf(pageUrl)!, "extension", new Date(), rules);
       await recordAttempt(retailerId, { productId: observation.productId, source: observation.source, status: "ok", reason: null }, connection);
+      await connection.query(
+        `UPDATE extension_listing_claims
+            SET checked_at = GREATEST(checked_at, $3::timestamptz), reserved_until = NULL
+          WHERE source = $1 AND item_id = $2 AND retailer_id = $4`,
+        [observation.source, observation.itemId, observation.observedAt, retailerId],
+      );
       await connection.query("COMMIT");
       return observation;
     } catch (error) {
@@ -86,6 +93,64 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
       return reply.code(422).send({ code: "UNREADABLE_PAGE", message: reason });
     }
     return reply.code(201).send(await saveExtensionOffer(retailerId, offer, rules));
+  });
+
+  app.get("/api/v1/listings/due", async (request) => {
+    // The signed-in extension receives public URLs only. Keep tracking and match decisions private.
+    const { rows } = await database.query<{ source: string; item_id: string }>(
+      `WITH candidates AS (
+         SELECT o.product_id, o.retailer_id, o.source, o.item_id, o.match_status, o.observed_at, o.id, o.collected_via
+         FROM observations o WHERE o.retailer_id = $1
+         UNION ALL
+         SELECT p.id, p.retailer_id,
+                CASE WHEN p.item_id ~ '^[A-Z0-9]{10}$' THEN $2 ELSE 'eBay US' END,
+                p.item_id, 'confirmed', NULL::timestamptz, p.id, NULL::text
+         FROM products p WHERE p.retailer_id = $1
+           AND (p.item_id ~ '^[A-Z0-9]{10}$' OR p.item_id ~ '^[0-9]{12}(:[0-9]{1,20})?$')
+           AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.product_id = p.id AND o.item_id = p.item_id)
+       ), tracked AS (
+         SELECT DISTINCT ON (o.product_id, o.source, o.item_id)
+           o.source, o.item_id, o.match_status,
+           GREATEST(p.extension_check_from,
+             GREATEST(claim.checked_at,
+               max(o.observed_at) FILTER (WHERE o.collected_via = 'extension')
+                 OVER (PARTITION BY o.product_id, o.source, o.item_id))
+               + p.check_every_hours * interval '1 hour') AS due_at
+         FROM candidates o
+         JOIN products p ON p.id = o.product_id AND p.retailer_id = o.retailer_id
+         LEFT JOIN extension_listing_claims claim ON claim.retailer_id = $1 AND claim.source = o.source AND claim.item_id = o.item_id
+         WHERE p.check_every_hours IS NOT NULL AND p.extension_check_from <= now()
+           AND (claim.reserved_until IS NULL OR claim.reserved_until <= now())
+           AND ((o.source IN ('Amazon UK', 'Amazon SG', 'Amazon US') AND o.item_id ~ '^[A-Z0-9]{10}$')
+             OR (o.source IN ('eBay UK', 'eBay US') AND o.item_id ~ '^[0-9]{12}(:[0-9]{1,20})?$'))
+         ORDER BY o.product_id, o.source, o.item_id, o.observed_at DESC, o.id
+       ), batch AS (
+         SELECT tracked.source, tracked.item_id, claim.checked_at, min(tracked.due_at) AS due_at
+         FROM tracked
+         LEFT JOIN extension_listing_claims claim
+           ON claim.retailer_id = $1 AND claim.source = tracked.source AND claim.item_id = tracked.item_id
+         WHERE tracked.match_status = 'confirmed' AND tracked.due_at <= now()
+         GROUP BY tracked.source, tracked.item_id, claim.checked_at
+         ORDER BY due_at, tracked.source, tracked.item_id
+         LIMIT 6
+       ), claimed AS (
+         INSERT INTO extension_listing_claims (retailer_id, source, item_id, reserved_until, checked_at)
+         SELECT $1, source, item_id, now() + interval '5 minutes', checked_at
+         FROM batch ORDER BY source, item_id
+         ON CONFLICT (retailer_id, source, item_id) DO UPDATE SET reserved_until = EXCLUDED.reserved_until
+         WHERE (extension_listing_claims.reserved_until IS NULL OR extension_listing_claims.reserved_until <= now())
+           AND extension_listing_claims.checked_at IS NOT DISTINCT FROM EXCLUDED.checked_at
+         RETURNING source, item_id
+       )
+       SELECT claimed.source, claimed.item_id FROM claimed JOIN batch USING (source, item_id)
+       ORDER BY batch.due_at, claimed.source, claimed.item_id`,
+      [request.identity!.retailer.id, sourceNameForHost(defaultAmazonHost())],
+    );
+    const listings = rows.flatMap(({ source, item_id }) => {
+      const url = offerUrl(source, item_id);
+      return url ? [{ url }] : [];
+    });
+    return { listings };
   });
 
   app.get("/api/v1/observations", async (request) => {

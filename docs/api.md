@@ -286,6 +286,22 @@ or belongs to another retailer.
 
 ## Observations
 
+### GET /api/v1/listings/due
+
+Requires a valid session. Claims up to six distinct public Amazon or eBay listing
+URLs due in the signed-in retailer's workspace. Includes confirmed observations
+and a product's own item ID before its first observation. For an ID with no recorded
+marketplace, Amazon uses the configured Amazon host and eBay uses the US marketplace.
+Two extensions in the same workspace share a five-minute reservation.
+A successful extension submission in that workspace releases the
+reservation and defers the next check according to each tracking product's interval.
+An incomplete check becomes eligible again when the reservation expires.
+
+Success: 200 with `{ "listings": [{ "url": "https://www.ebay.co.uk/itm/389832446625" }] }`.
+If no listings are due, `listings` is empty. The response includes no retailer
+or product identifiers. Sharing the collected readings between retailers is tracked
+separately in RIV-44.
+
 ### GET /api/v1/observations
 
 Requires a valid session.
