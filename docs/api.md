@@ -483,11 +483,19 @@ completed result visible yet. The extension shows an unconfirmed result
 when it cannot determine the outcome. A check that reaches the server can
 still complete after the client times out.
 
+Before posting a page, the extension saves the attempt UUID and start time in
+`chrome.storage.local` under the authenticated workspace, marketplace and
+canonical listing ID. This lets the popup and background worker reuse the
+UUID for a retry, even after either has closed or restarted. Chrome retains
+the metadata until Riven confirms a terminal result or 24 hours have passed.
+Page submission requires a direct marketplace listing link. Captured HTML
+stays in memory and is captured again for each retry.
+
 Known capture failures can be queued through the existing startup and alarm
 handlers. The queue stores the UUID, canonical marketplace URL, status and
 safe reason, with workspace and attempt time in the local queue key. Up to
 50 reports are retained for less than 24 hours and retried only in their
-original workspace. Captured HTML is held only for the initial submission.
+original workspace.
 Update the server before releasing the extension version with this protocol.
 
 ### GET /api/v1/attempts
