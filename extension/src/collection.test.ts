@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { ATTEMPT_REPORT_TTL_MS } from "../../shared/attempt-report-window.js";
 
 const amazonUrl = "https://www.amazon.co.uk/dp/B000000001";
 const ebayUrl = "https://www.ebay.com/itm/389832446625?var=12&tracking=private";
@@ -13,11 +14,20 @@ type CaptureResult = { result: { html: string } | { blocked: true } | null };
 type FetchListener = (message: { type: string; url: string }, sender: object, reply: (value: unknown) => void) => boolean;
 type Call = { path: string; workspace: string | null; body: Record<string, unknown> };
 
-function setup(pageUrl = amazonUrl) {
+function setup(pageUrl = amazonUrl, pending: Record<string, unknown> = {}) {
   vi.resetModules();
   vi.stubGlobal("__RIVEN_API__", "http://127.0.0.1:3000/api/v1");
   const calls: Call[] = [];
-  const pending: Record<string, unknown> = {};
+  const locks = new Map<string, Promise<unknown>>();
+  vi.stubGlobal("navigator", {
+    locks: {
+      request<T>(key: string, callback: () => Promise<T>): Promise<T> {
+        const task = (locks.get(key) ?? Promise.resolve()).then(callback);
+        locks.set(key, task.catch(() => undefined));
+        return task;
+      },
+    },
+  });
   const storage = {
     get: vi.fn(async (key: string | null) => key === null ? { ...pending } : { [key]: pending[key] }),
     set: vi.fn(async (fields: Record<string, unknown>) => { Object.assign(pending, fields); }),
@@ -63,7 +73,7 @@ function setup(pageUrl = amazonUrl) {
   });
 
   return {
-    calls, pending, executeScript, create, remove, handler, button, status, result, alarm,
+    calls, pending, storage, executeScript, create, remove, handler, button, status, result, alarm,
     reports: () => calls.filter((call) => call.path === "/attempts"),
     async openPopup() {
       await import("./popup.js");
@@ -156,14 +166,19 @@ test("recognizes a duplicate page submission with an existing successful result"
   await click();
   expect(fixture.result.innerHTML).toContain("Riven saved this check");
   expect(fixture.reports()).toHaveLength(0);
+  expect(fixture.pending).toEqual({});
 });
 
-test("does not report a failed attempt while a timed-out page remains unconfirmed", async () => {
-  const fixture = setup();
+function timeOutPageSubmission(fixture: ReturnType<typeof setup>) {
   const defaultHandler = fixture.handler.getMockImplementation()!;
   fixture.handler.mockImplementation((call) => call.path === "/pages"
     ? Promise.reject(new DOMException("Page request timed out", "TimeoutError"))
     : defaultHandler(call));
+}
+
+test("does not report a failed attempt while a timed-out page remains unconfirmed", async () => {
+  const fixture = setup();
+  timeOutPageSubmission(fixture);
   expect(await fixture.backgroundFetch()).toMatchObject({
     ok: false, error: "Riven has not confirmed this check yet. Refresh the dashboard to see whether it completed.",
   });
@@ -172,7 +187,120 @@ test("does not report a failed attempt while a timed-out page remains unconfirme
   expect(fixture.calls.filter(({ path }) => path === "/pages")).toHaveLength(1);
   expect(fixture.reports()).toHaveLength(0);
   expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(7);
-  expect(Object.keys(fixture.pending)).toHaveLength(0);
+  expect(Object.values(fixture.pending)).toEqual([{
+    clientAttemptId: submitted.body.clientAttemptId,
+    startedAt: expect.any(Number),
+  }]);
+  expect(JSON.stringify(fixture.storage.set.mock.calls)).not.toContain(sampleHtml);
+});
+
+test.each(["popup", "background"] as const)("reuses the unresolved ID after reopening the %s context", async (context) => {
+  const first = setup();
+  timeOutPageSubmission(first);
+  expect(await first.backgroundFetch()).toMatchObject({ ok: false, unconfirmed: true });
+  const original = first.calls.find(({ path }) => path === "/pages")!;
+  expect(first.calls.at(-1)?.path).toBe("/attempts/" + original.body.clientAttemptId);
+
+  const retry = setup("https://amazon.co.uk/gp/product/b000000001?ref=tracking", first.pending);
+  if (context === "popup") {
+    await (await retry.openPopup())();
+    expect(retry.result.innerHTML).toContain("Fixture product");
+  } else {
+    expect(await retry.backgroundFetch()).toMatchObject({ ok: true });
+  }
+  expect(retry.calls.filter(({ path }) => path === "/pages")).toEqual([expect.objectContaining({
+    workspace: "store-a",
+    body: expect.objectContaining({ clientAttemptId: original.body.clientAttemptId }),
+  })]);
+  expect(retry.reports()).toHaveLength(0);
+  expect(retry.pending).toEqual({});
+});
+
+test("keeps unresolved submissions isolated by retailer", async () => {
+  const first = setup();
+  timeOutPageSubmission(first);
+  expect(await first.backgroundFetch()).toMatchObject({ unconfirmed: true });
+  const original = first.calls.find(({ path }) => path === "/pages")!;
+  const originalMetadata = { ...first.pending };
+
+  const other = setup(amazonUrl, first.pending);
+  const defaultHandler = other.handler.getMockImplementation()!;
+  other.handler.mockImplementation((call) => call.path === "/auth/me"
+    ? Promise.resolve(Response.json({ retailer: { id: "store-b" } }))
+    : defaultHandler(call));
+  expect(await other.backgroundFetch()).toMatchObject({ ok: true });
+  const submitted = other.calls.find(({ path }) => path === "/pages")!;
+  expect(submitted.workspace).toBe("store-b");
+  expect(submitted.body.clientAttemptId).not.toBe(original.body.clientAttemptId);
+  expect(other.pending).toEqual(originalMetadata);
+});
+
+test("expires unresolved metadata at 24 hours and allocates a fresh ID", async () => {
+  const fixture = setup();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const startedAt = Date.now();
+  const defaultHandler = fixture.handler.getMockImplementation()!;
+  timeOutPageSubmission(fixture);
+  expect(await fixture.backgroundFetch()).toMatchObject({ unconfirmed: true });
+  const original = fixture.calls.find(({ path }) => path === "/pages")!;
+  const { flushPendingAttempts } = await import("./send.js");
+
+  vi.setSystemTime(startedAt + ATTEMPT_REPORT_TTL_MS - 1);
+  await flushPendingAttempts("store-a");
+  expect(Object.keys(fixture.pending)).toHaveLength(1);
+  vi.setSystemTime(startedAt + ATTEMPT_REPORT_TTL_MS);
+  await flushPendingAttempts("store-a");
+  expect(fixture.pending).toEqual({});
+
+  fixture.handler.mockImplementation(defaultHandler);
+  expect(await fixture.backgroundFetch()).toMatchObject({ ok: true });
+  const retry = fixture.calls.filter(({ path }) => path === "/pages").at(-1)!;
+  expect(retry.body.clientAttemptId).not.toBe(original.body.clientAttemptId);
+});
+
+test("does not report a failed recapture against an unresolved submission", async () => {
+  const first = setup();
+  timeOutPageSubmission(first);
+  expect(await first.backgroundFetch()).toMatchObject({ unconfirmed: true });
+  const originalMetadata = { ...first.pending };
+
+  const retry = setup(amazonUrl, first.pending);
+  retry.executeScript.mockResolvedValueOnce([{ result: null }]);
+  await (await retry.openPopup())();
+  expect(retry.calls.some(({ path }) => path === "/pages")).toBe(false);
+  expect(retry.reports()).toHaveLength(0);
+  expect(retry.pending).toEqual(originalMetadata);
+});
+
+test("simultaneous submits reserve one attempt ID before either request is sent", async () => {
+  const fixture = setup();
+  timeOutPageSubmission(fixture);
+  const { collectionAction, sendPage } = await import("./send.js");
+  const actions = await Promise.all([collectionAction("store-a", amazonUrl), collectionAction("store-a", amazonUrl)]);
+  expect(actions[0].clientAttemptId).not.toBe(actions[1].clientAttemptId);
+  const outcomes = await Promise.allSettled(actions.map((action) => sendPage(action, sampleHtml)));
+  expect(outcomes.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+  const submissions = fixture.calls.filter(({ path }) => path === "/pages");
+  expect(submissions).toHaveLength(2);
+  expect(submissions[1].body.clientAttemptId).toBe(submissions[0].body.clientAttemptId);
+  expect(fixture.storage.set).toHaveBeenCalledTimes(1);
+});
+
+test("requires a canonical listing identity before posting a captured page", async () => {
+  const fixture = setup("https://www.amazon.co.uk/s?k=fixture");
+  expect(await fixture.backgroundFetch()).toMatchObject({
+    ok: false, error: "Open a direct marketplace listing link before sending the page.",
+  });
+  expect(fixture.calls.some(({ path }) => path === "/pages")).toBe(false);
+  expect(fixture.pending).toEqual({});
+});
+
+test("keeps the page local when Chrome cannot persist the attempt ID", async () => {
+  const fixture = setup();
+  fixture.storage.set.mockRejectedValueOnce(new Error("Storage unavailable"));
+  expect(await fixture.backgroundFetch()).toMatchObject({ ok: false });
+  expect(fixture.calls.some(({ path }) => path === "/pages")).toBe(false);
+  expect(fixture.reports()).toHaveLength(0);
 });
 
 test("reports a permanent script-injection failure and closes the hidden tab", async () => {
@@ -230,7 +358,7 @@ test("keeps the retry report until Riven confirms it even after an unexpected HT
   const fixture = setup();
   const { collectionAction, flushPendingAttempts, recordAttempt } = await import("./send.js");
   fixture.handler.mockResolvedValueOnce(new Response("<html>Unexpected response</html>", { status: 200 }));
-  const action = collectionAction("store-a", amazonUrl);
+  const action = await collectionAction("store-a", amazonUrl);
   expect(await recordAttempt(action, "failed", "Fixture failure")).toContain("will be reported");
   expect(Object.keys(fixture.pending)).toHaveLength(1);
   await flushPendingAttempts("store-a");

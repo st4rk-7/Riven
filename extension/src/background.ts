@@ -58,7 +58,7 @@ async function fetchOffer(url: string, workspace?: string): Promise<FetchReply> 
   let tabId: number | undefined;
   let action: CollectionAction | undefined;
   try {
-    action = collectionAction(workspace ?? await collectionWorkspace(), url);
+    action = await collectionAction(workspace ?? await collectionWorkspace(), url);
     ({ id: tabId } = await chrome.tabs.create({ url, active: false }));
     if (tabId === undefined) throw new CollectionError("Could not open a tab for the listing.");
     const page = await captureWhenReady(tabId, site);

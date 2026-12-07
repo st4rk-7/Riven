@@ -63,7 +63,7 @@ async function main() {
     let action: CollectionAction | undefined;
     let saved = false;
     try {
-      action = collectionAction(await collectionWorkspace(), pageUrl);
+      action = await collectionAction(await collectionWorkspace(), pageUrl);
       const [injection] = await chrome.scripting.executeScript({
         target: { tabId },
         func: capturePage,
