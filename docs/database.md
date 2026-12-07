@@ -66,6 +66,11 @@ history, but none of those synthetic test records.
   constraint on `(retailer_id, client_attempt_id)` keeps one terminal result
   per extension action, with null keys for crawler, discovery and older
   extension attempts. See [the extension retry protocol](api.md#extension-collection-and-retries).
+- Migration 015 adds a sequence-backed `attempts.recorded_order` and uses it
+  in both attempt-time indexes. Event time remains the primary sort key.
+  Equal event times use the database recording order. A one-time stable
+  backfill assigns values to existing rows whose original insertion order
+  is unavailable.
 - An observation or attempt may have product_id NULL. Its retailer_id remains
   required. This preserves ownership for unmatched and failed collection.
 - Composite foreign keys reject linking a retailer's observation or attempt to

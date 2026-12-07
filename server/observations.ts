@@ -36,19 +36,24 @@ const OBSERVATIONS_WITH_CHECKS = `
     FROM observations WHERE retailer_id = $1 GROUP BY source, item_id
   ), checks AS MATERIALIZED (
     SELECT l.source, l.item_id, l.last_observed_at,
-      GREATEST(success.attempted_at, failure.last_at) AS last_checked_at,
+      latest.attempted_at AS last_checked_at,
       success.attempted_at AS last_successful_at, failure.total AS consecutive_failures
     FROM listings l
     LEFT JOIN LATERAL (
-      SELECT attempted_at, id FROM attempts
+      SELECT attempted_at FROM attempts
+      WHERE retailer_id = $1 AND source = l.source AND item_id = l.item_id
+      ORDER BY attempted_at DESC, recorded_order DESC LIMIT 1
+    ) latest ON true
+    LEFT JOIN LATERAL (
+      SELECT attempted_at, recorded_order FROM attempts
       WHERE retailer_id = $1 AND source = l.source AND item_id = l.item_id AND status = 'ok'
-      ORDER BY attempted_at DESC, id DESC LIMIT 1
+      ORDER BY attempted_at DESC, recorded_order DESC LIMIT 1
     ) success ON true
     CROSS JOIN LATERAL (
-      SELECT max(attempted_at) AS last_at, count(*)::int AS total FROM attempts
+      SELECT count(*)::int AS total FROM attempts
       WHERE retailer_id = $1 AND source = l.source AND item_id = l.item_id AND status IN ('failed', 'blocked')
-        AND (attempted_at, id) > (
-          COALESCE(success.attempted_at, '-infinity'::timestamptz), COALESCE(success.id, '')
+        AND (attempted_at, recorded_order) > (
+          COALESCE(success.attempted_at, '-infinity'::timestamptz), COALESCE(success.recorded_order, 0)
         )
     ) failure
   )
@@ -283,7 +288,7 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
 
   app.get("/api/v1/attempts", async (request) => {
     const { rows } = await database.query(`SELECT id, product_id AS "productId", item_id AS "itemId", source, status, reason,
-      attempted_at AS "attemptedAt" FROM attempts WHERE retailer_id = $1 ORDER BY attempted_at DESC, id`,
+      attempted_at AS "attemptedAt" FROM attempts WHERE retailer_id = $1 ORDER BY attempted_at DESC, recorded_order DESC`,
     [request.identity!.retailer.id]);
     return rows;
   });

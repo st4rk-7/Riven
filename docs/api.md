@@ -493,7 +493,8 @@ Update the server before releasing the extension version with this protocol.
 ### GET /api/v1/attempts
 
 Requires a valid session.
-Returns only the signed-in retailer's attempts, newest first.
+Returns only the signed-in retailer's attempts, newest first. Checks with the
+same event time are ordered newest-recorded first.
 
 Success: 200.
 

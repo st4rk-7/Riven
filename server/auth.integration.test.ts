@@ -716,6 +716,45 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect((await database.query("SELECT 1 FROM attempts WHERE client_attempt_id = ANY($1::uuid[])", [rejected])).rowCount).toBe(0);
   });
 
+  test("orders equal-time checks by recording sequence and delayed reports by event time", async () => {
+    const cookie = await login();
+    const itemId = "B0RIV39TIE";
+    const source = "Amazon UK";
+    const attemptedAt = new Date(Date.now() - 60_000).toISOString();
+    await database.query(`INSERT INTO observations
+      (retailer_id, product_id, source, item_id, product_name, price, currency, availability, observed_at, collected_via)
+      VALUES ($1, $2, $3, $4, 'Check ordering fixture', '10.00', 'GBP', 'unknown', $5, 'extension')`,
+    [a.retailer, a.product, source, itemId, attemptedAt]);
+
+    const insert = (id: string, status: string) => database.query(`INSERT INTO attempts
+      (id, retailer_id, product_id, source, item_id, status, attempted_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [id, a.retailer, a.product, source, itemId, status, attemptedAt]);
+    const read = async (resource: string) => (await app.inject({ url: resource, headers: headers(cookie) }))
+      .json<Array<{ id: string; itemId: string; freshness?: unknown }>>().filter((row) => row.itemId === itemId);
+    const freshness = async () => (await read("/api/v1/observations?includeFreshness=true"))[0].freshness;
+    const nonce = randomUUID();
+    const ids = [`f-${nonce}`, `e-${nonce}`, `d-${nonce}`, `a-${nonce}`];
+    await insert(ids[0], "ok");
+    await insert(ids[1], "failed");
+    await insert(ids[2], "blocked");
+
+    expect(await freshness()).toMatchObject({ lastCheckedAt: attemptedAt, lastSuccessfulAt: attemptedAt,
+      consecutiveFailures: 2, checkStatus: "failing" });
+    expect((await read("/api/v1/attempts")).map(({ id }) => id)).toEqual([ids[2], ids[1], ids[0]]);
+
+    await insert(ids[3], "ok");
+    const delayed = await app.inject({
+      method: "POST", url: "/api/v1/attempts", headers: headers(cookie), payload: {
+        pageUrl: `https://www.amazon.co.uk/dp/${itemId}`, status: "failed", reason: "Delayed report",
+        clientAttemptId: randomUUID(), attemptedAt: new Date(Date.parse(attemptedAt) - 1).toISOString(),
+      },
+    });
+    expect(delayed.statusCode).toBe(201);
+    expect(await freshness()).toMatchObject({ lastCheckedAt: attemptedAt, lastSuccessfulAt: attemptedAt,
+      consecutiveFailures: 0, checkStatus: "healthy" });
+    expect((await read("/api/v1/attempts")).map(({ id }) => id)).toEqual([...ids].reverse().concat(delayed.json().id));
+  });
+
   test("rate-limits sign-ins even when a client spoofs forwarding headers", async () => {
     const responses = [];
     for (let i = 0; i < 6; i++) responses.push(await app.inject({ method: "POST", url: "/api/v1/auth/sign-in",
