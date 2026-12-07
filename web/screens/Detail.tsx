@@ -30,6 +30,7 @@ export function Detail({
   const pricedPoints = chartData.filter((p) => p.price !== null);
   const currencies = new Set(pricedPoints.map((p) => p.currency));
   const chartCurrency = currencies.size === 1 ? pricedPoints[0].currency : null;
+  const checkStatus = offer.freshness?.checkStatus;
 
   return (
     <div className="flex flex-col gap-6">
@@ -72,7 +73,7 @@ export function Detail({
             {offer.shippingCost !== null && <p className="text-muted text-xs">{offer.source} · As of {formatTime(offer.observedAt)}</p>}</div>
           <div><dt className="text-subtle">Condition</dt><dd>{offer.condition ?? "Condition unknown"}</dd></div>
         </dl>
-        {(offer.freshness?.isStale || offer.freshness?.checkStatus === "failing") && (
+        {(offer.freshness?.isStale || checkStatus === "retrying" || checkStatus === "failing") && (
           <div className="mt-2 flex flex-wrap gap-2"><FreshnessBadges value={offer.freshness} /></div>
         )}
       </div>

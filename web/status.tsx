@@ -27,6 +27,7 @@ export function MatchBadge({ value }: { value: MatchStatus }) {
 export function FreshnessBadges({ value }: { value?: OfferFreshness }) {
   return (
     <>
+      {value?.checkStatus === "retrying" && <Badge variant="warning">1 failed check</Badge>}
       {value?.checkStatus === "failing" && <Badge variant="red">Check failing</Badge>}
       {value?.isStale && <Badge variant="warning">Stale</Badge>}
     </>

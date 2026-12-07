@@ -340,8 +340,10 @@ workspace, so historical observations for the same listing share this summary.
 - `lastCheckedAt` is the latest attempt time, or null if no per-listing attempt is known.
 - `lastSuccessfulAt` is the latest successful attempt time, or null if none is known.
 - `consecutiveFailures` counts failed and blocked attempts since the latest success.
-- `checkStatus` is `failing` after two consecutive failures, `healthy` below that
-  threshold, or `unknown` if no per-listing attempt is known.
+- `checkStatus` is `unknown` when no listing-level check is known, `healthy`
+  after a successful check, `retrying` after one consecutive failure, or
+  `failing` after two or more. Both failed and blocked attempts count. A
+  successful check resets the streak, including when the reading is unchanged.
 - `staleAt` is the UTC timestamp 12 hours after the last successful check. For
   older listings without a recorded per-listing success, it uses their latest
   observation time. That fallback leaves `lastSuccessfulAt` null. The deadline

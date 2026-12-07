@@ -13,7 +13,8 @@ test.each([
   [twelveHours + 1, true],
 ])("marks an offer stale at 12 hours since success (%i ms)", (elapsed, isStale) => {
   expect(summarizeFreshness(success, success, 0, null, success.getTime() + elapsed))
-    .toMatchObject({ lastCheckedAt: success.toISOString(), lastSuccessfulAt: success.toISOString(), staleAt, isStale });
+    .toMatchObject({ lastCheckedAt: success.toISOString(), lastSuccessfulAt: success.toISOString(),
+      staleAt, isStale, checkStatus: "healthy" });
 });
 
 test("checks freshness without inventing a successful attempt for older data", () => {
@@ -24,7 +25,7 @@ test("checks freshness without inventing a successful attempt for older data", (
     .toMatchObject({ lastCheckedAt: null, lastSuccessfulAt: null, checkStatus: "unknown", staleAt, isStale: true });
 });
 
-test.each([[1, "healthy"], [2, "failing"], [3, "failing"]])(
+test.each([[1, "retrying"], [2, "failing"], [3, "failing"]])(
   "counts a failure separately from the last successful check (%i failures)",
   (failures, checkStatus) => {
     expect(summarizeFreshness(failed, success, failures, success, success.getTime() + twelveHours)).toEqual({

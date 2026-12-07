@@ -382,7 +382,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       await report("failed", firstFailureAt);
       expect(await primary()).toMatchObject({
         price: "20.00", observedAt, freshness: { lastCheckedAt: firstFailureAt, lastSuccessfulAt: observedAt,
-          checkStatus: "healthy", consecutiveFailures: 1, isStale: true },
+          checkStatus: "retrying", consecutiveFailures: 1, isStale: true },
       });
       await report("blocked", secondFailureAt);
       expect(await primary()).toMatchObject({
@@ -402,12 +402,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       ]);
 
       // Simulate RIV-40 keeping the original observation after an unchanged successful check.
-      const recentSuccess = new Date().toISOString();
+      const recentSuccess = new Date(Date.now() - 1000).toISOString();
       await recordAttempt(database, a.retailer, attempt, recentSuccess);
       expect(await primary()).toMatchObject({ price: "20.00", observedAt,
         freshness: { lastCheckedAt: recentSuccess, lastSuccessfulAt: recentSuccess, checkStatus: "healthy",
           consecutiveFailures: 0, isStale: false } });
       expect(await read(cookie)).toHaveLength(3);
+      const blockedAt = new Date().toISOString();
+      await report("blocked", blockedAt);
+      expect(await primary()).toMatchObject({
+        freshness: { lastSuccessfulAt: recentSuccess, lastCheckedAt: blockedAt, checkStatus: "retrying", consecutiveFailures: 1 },
+      });
     } finally {
       const keys = [[a.retailer, b.retailer], [itemId, secondItemId]];
       await database.query("DELETE FROM attempts WHERE retailer_id = ANY($1::text[]) AND item_id = ANY($2::text[])", keys);

@@ -32,11 +32,14 @@ export function summarizeFreshness(
 ): OfferFreshness {
   const freshnessSince = lastSuccessfulAt ?? ageFallbackAt;
   const staleAt = freshnessSince === null ? null : freshnessSince.getTime() + STALE_AFTER_MS;
+  const checkStatus = consecutiveFailures >= FAILURE_THRESHOLD ? "failing"
+    : consecutiveFailures === 1 ? "retrying"
+    : lastSuccessfulAt ? "healthy" : "unknown";
   return {
     lastCheckedAt: lastCheckedAt?.toISOString() ?? null,
     lastSuccessfulAt: lastSuccessfulAt?.toISOString() ?? null,
     consecutiveFailures,
-    checkStatus: consecutiveFailures >= FAILURE_THRESHOLD ? "failing" : lastCheckedAt ? "healthy" : "unknown",
+    checkStatus,
     staleAt: staleAt === null ? null : new Date(staleAt).toISOString(),
     isStale: staleAt !== null && now >= staleAt,
   };

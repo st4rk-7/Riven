@@ -76,7 +76,7 @@ export type OfferFreshness = {
   lastCheckedAt: string | null;
   lastSuccessfulAt: string | null;
   consecutiveFailures: number;
-  checkStatus: "unknown" | "healthy" | "failing";
+  checkStatus: "unknown" | "healthy" | "retrying" | "failing";
   staleAt: string | null;
   isStale: boolean;
 };
