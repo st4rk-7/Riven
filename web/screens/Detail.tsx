@@ -1,7 +1,7 @@
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Button } from "../calui/Button";
-import { chartHistory, formatPrice, formatTime, type Product } from "../data";
+import { chartHistory, chartSeries, formatPrice, formatTime, type Product } from "../data";
 import { FreshnessBadges, MatchBadge, StockBadge } from "../status";
 import { RemoveButton } from "../RemoveButton";
 
@@ -27,9 +27,7 @@ export function Detail({
   }
 
   const chartData = chartHistory(offer);
-  const pricedPoints = chartData.filter((p) => p.price !== null);
-  const currencies = new Set(pricedPoints.map((p) => p.currency));
-  const chartCurrency = currencies.size === 1 ? pricedPoints[0].currency : null;
+  const series = chartSeries(chartData);
   const checkStatus = offer.freshness?.checkStatus;
 
   return (
@@ -84,34 +82,37 @@ export function Detail({
           <span className="text-xs text-subtle">{chartData.length} {chartData.length === 1 ? "observation" : "observations"} · {offer.source}</span>
         </div>
         <div className="px-4 py-4 sm:px-6">
-          {pricedPoints.length === 0 ? (
+          {series.length === 0 ? (
             <p role="status" className="py-12 text-center text-sm text-subtle">
               {offer.freshness?.isStale ? "No earlier price history to display." : "No price yet. Fetch this offer, or send its page with the extension, to add the first point."}
             </p>
-          ) : (
-            <div className="h-72" role="img" aria-label={`Line chart of ${offer.seller}'s price over ${chartData.length} ${chartData.length === 1 ? "observation" : "observations"}`}>
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartData} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-                  <CartesianGrid strokeDasharray="3 4" vertical={false} stroke="var(--cal-border-subtle)" />
-                  <XAxis dataKey="observedAt" tickFormatter={formatTime} tickLine={false} axisLine={false} fontSize={12} stroke="var(--cal-text-subtle)" />
-                  <YAxis
-                    orientation="right"
-                    domain={["dataMin - 0.5", "dataMax + 0.5"]}
-                    tickFormatter={(v: number) => formatPrice(v.toFixed(2), chartCurrency)}
-                    tickLine={false}
-                    axisLine={false}
-                    fontSize={12}
-                    width={96}
-                    stroke="var(--cal-text-subtle)"
-                  />
-                  <Tooltip labelFormatter={(time) => formatTime(String(time))}
-                    formatter={(value, _name, item) =>
-                      formatPrice(value == null ? null : Number(value).toFixed(2), item.payload?.currency ?? null)} />
-                  <Line type="monotone" dataKey="price" name="Price" stroke="var(--riven-accent)" strokeWidth={2} dot={{ r: 3, fill: "var(--riven-accent)" }} isAnimationActive={false} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          )}
+          ) : series.map(({ currency, points }) => (
+            <section key={currency} aria-label={`${currency} price history`} className="mb-4 last:mb-0">
+              <p className="mb-2 text-xs font-semibold text-subtle">{currency}</p>
+              <div className="h-72" role="img" aria-label={`${currency} line chart for ${offer.seller}`}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                    <CartesianGrid strokeDasharray="3 4" vertical={false} stroke="var(--cal-border-subtle)" />
+                    <XAxis dataKey="observedAt" tickFormatter={formatTime} tickLine={false} axisLine={false} fontSize={12} stroke="var(--cal-text-subtle)" />
+                    <YAxis
+                      orientation="right"
+                      domain={["dataMin - 0.5", "dataMax + 0.5"]}
+                      tickFormatter={(value: number) => formatPrice(value.toFixed(2), currency)}
+                      tickLine={false}
+                      axisLine={false}
+                      fontSize={12}
+                      width={96}
+                      stroke="var(--cal-text-subtle)"
+                    />
+                    <Tooltip labelFormatter={(time) => formatTime(String(time))}
+                      formatter={(value) => formatPrice(value == null ? null : Number(value).toFixed(2), currency)} />
+                    <Line type="monotone" dataKey="price" name="Price" stroke="var(--riven-accent)" strokeWidth={2}
+                      dot={{ r: 3, fill: "var(--riven-accent)" }} isAnimationActive={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+          ))}
           <p className="text-muted mt-3 text-xs">{offer.freshness?.isStale ? "Latest stale reading hidden. " : ""}Gaps mean the price was unavailable.</p>
         </div>
       </div>

@@ -118,6 +118,14 @@ export function chartHistory(offer: Pick<Offer, "history" | "freshness">): Price
   return offer.freshness?.isStale ? offer.history.slice(0, -1) : offer.history;
 }
 
+export function chartSeries(history: PricePoint[]): { currency: string; points: PricePoint[] }[] {
+  const currencies = new Set(history.flatMap((point) => point.price !== null && point.currency ? [point.currency] : []));
+  return [...currencies].map((currency) => ({
+    currency,
+    points: history.filter((point) => point.currency === currency || (point.price === null && point.currency === null)),
+  }));
+}
+
 export function formatPrice(price: string | null, currency: string | null): string {
   if (price === null) return "Price unavailable";
   return currency === "GBP" ? `£${price}` : `${price} ${currency ?? ""}`.trim();

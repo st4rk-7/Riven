@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { applyFreshnessDeadlines, averagePrice, buildCatalog, chartHistory, lowestPrice, type Offer } from "../web/data.js";
+import { applyFreshnessDeadlines, averagePrice, buildCatalog, chartHistory, chartSeries, lowestPrice, type Offer } from "../web/data.js";
 import type { ApiObservation } from "../web/riven-api.js";
 
 const latest = "2026-01-02T09:00:00.000Z";
@@ -37,6 +37,18 @@ test("keeps valid history and price gaps when the latest stale point is omitted"
   const freshCompetitor = { ...fresh, matchStatus: "confirmed" } as const;
   expect(lowestPrice([staleCompetitor, freshCompetitor])).toBe("£25.00");
   expect(averagePrice([staleCompetitor, freshCompetitor])).toBe("£25.00");
+  const dollars = { ...freshCompetitor, currency: "USD" };
+  expect(lowestPrice([freshCompetitor, dollars])).toBe("Mixed currencies");
+  expect(averagePrice([freshCompetitor, dollars])).toBe("Mixed currencies");
+
+  const gap = { observedAt: prior, price: null, currency: null };
+  const usd = { observedAt: first, price: 18, currency: "USD" };
+  const gbp = { observedAt: latest, price: 25, currency: "GBP" };
+  expect(chartSeries(chartHistory(fresh))).toEqual([
+    { currency: "USD", points: [usd, gap] },
+    { currency: "GBP", points: [gap, gbp] },
+  ]);
+  expect(chartSeries(chartHistory(offer))).toEqual([{ currency: "USD", points: [usd, gap] }]);
 });
 
 test("expires open offers at their own deadlines and updates the chart", () => {
