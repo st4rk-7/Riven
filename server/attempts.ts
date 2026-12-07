@@ -28,11 +28,13 @@ export function summarizeFreshness(
   now: number,
 ): OfferFreshness {
   const freshnessSince = lastSuccessfulAt ?? ageFallbackAt;
+  const staleAt = freshnessSince === null ? null : freshnessSince.getTime() + STALE_AFTER_MS;
   return {
     lastCheckedAt: lastCheckedAt?.toISOString() ?? null,
     lastSuccessfulAt: lastSuccessfulAt?.toISOString() ?? null,
     consecutiveFailures,
     checkStatus: consecutiveFailures >= FAILURE_THRESHOLD ? "failing" : lastCheckedAt ? "healthy" : "unknown",
-    isStale: freshnessSince !== null && now - freshnessSince.getTime() >= STALE_AFTER_MS,
+    staleAt: staleAt === null ? null : new Date(staleAt).toISOString(),
+    isStale: staleAt !== null && now >= staleAt,
   };
 }

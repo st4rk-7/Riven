@@ -342,9 +342,11 @@ workspace, so historical observations for the same listing share this summary.
 - `consecutiveFailures` counts failed and blocked attempts since the latest success.
 - `checkStatus` is `failing` after two consecutive failures, `healthy` below that
   threshold, or `unknown` if no per-listing attempt is known.
-- `isStale` is true after 12 hours since the last successful check. For older
-  listings without a recorded per-listing success, it uses their latest
-  observation time. That fallback leaves `lastSuccessfulAt` null.
+- `staleAt` is the UTC timestamp 12 hours after the last successful check. For
+  older listings without a recorded per-listing success, it uses their latest
+  observation time. That fallback leaves `lastSuccessfulAt` null. The deadline
+  is null if neither time is known.
+- `isStale` is true when the server response is generated at or after `staleAt`.
 
 Field meanings:
 - productId: linked retailer product ID, or null when unmatched.

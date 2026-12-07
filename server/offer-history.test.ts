@@ -13,7 +13,7 @@ test("keeps valid history and price gaps when the latest stale point is omitted"
     matchStatus: "unverified", collectedVia: "extension",
     freshness: {
       lastCheckedAt: "2026-01-02T12:00:00.000Z", lastSuccessfulAt: latest,
-      consecutiveFailures: 2, checkStatus: "failing", isStale: true,
+      consecutiveFailures: 2, checkStatus: "failing", staleAt: "2026-01-02T21:00:00.000Z", isStale: true,
     },
   };
   const [group] = buildCatalog([], [
