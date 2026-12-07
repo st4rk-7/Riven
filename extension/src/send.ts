@@ -1,3 +1,4 @@
+import { ATTEMPT_REPORT_TTL_MS, ATTEMPT_REPORT_FUTURE_SKEW_MS } from "../../shared/attempt-report-window.js";
 import { safeAttemptPageUrl, sourceOf } from "../../shared/offer-url.js";
 import { type Site, siteForHost } from "../../server/sources/sites.js";
 
@@ -34,7 +35,6 @@ type AttemptReport = Pick<CollectionAction, "pageUrl" | "clientAttemptId"> & {
 };
 
 const QUEUE_PREFIX = "pending-attempt/";
-const QUEUE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PENDING = 50;
 const MAX_PER_RETRY = 6;
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -109,8 +109,8 @@ function readPendingAttempt(key: string, value: unknown, now: number): PendingAt
   const [workspace, time, id, ...rest] = key.slice(QUEUE_PREFIX.length).split("/");
   const attemptedAt = Number(time);
   if (!workspace || !time || !UUID.test(id ?? "") || rest.length !== 0
-      || !Number.isSafeInteger(attemptedAt) || attemptedAt <= 0 || now - attemptedAt >= QUEUE_TTL_MS
-      || attemptedAt > now + QUEUE_TTL_MS || typeof value !== "object" || value === null) return null;
+      || !Number.isSafeInteger(attemptedAt) || attemptedAt <= 0 || now - attemptedAt >= ATTEMPT_REPORT_TTL_MS
+      || attemptedAt - now > ATTEMPT_REPORT_FUTURE_SKEW_MS || typeof value !== "object" || value === null) return null;
 
   const report = value as Partial<AttemptReport>;
   if (report.clientAttemptId !== id || typeof report.pageUrl !== "string"

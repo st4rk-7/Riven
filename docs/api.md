@@ -518,8 +518,9 @@ Field meanings:
 - itemId: verified marketplace listing ID, or null when it is unknown.
 - status: ok, blocked or failed.
 - reason: safe explanation, or null.
-- attemptedAt: ISO 8601 UTC time of the attempt. A keyed delayed extension
-  report keeps its original time, capped at the server's current time.
+- attemptedAt: ISO 8601 UTC time of the attempt. A valid delayed report
+  keeps its original time, with minor future clock skew normalized to the
+  server's current time.
 
 An attempt with productId: null still belongs to a retailer.
 A failed attempt must not erase a previous valid observation.
@@ -545,8 +546,11 @@ Validation:
 - pageUrl must be a valid URL from a supported source.
 - Accepted hosts include Amazon UK, US and SG and eBay UK and US.
 - status must be failed or blocked.
-- clientAttemptId and attemptedAt are optional. attemptedAt is used alongside
-  a UUID to preserve the original failure time when a report is delayed.
+- clientAttemptId and attemptedAt are optional. When supplied, attemptedAt
+  must be an ISO 8601 UTC timestamp paired with a UUID. The report must be
+  less than 24 hours old. Up to five minutes of future clock skew is
+  normalized to the current server time. A timestamp outside this window
+  returns 400 INVALID_ATTEMPT_TIME without adding an attempt.
 - reason must contain 1–300 characters after trimming.
 - reason must not contain credentials or private page content.
 

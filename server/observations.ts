@@ -10,7 +10,7 @@ import {
   ExtensionOfferSchema,
 } from "../shared/collected-observation.js";
 import { itemIdFromPageUrl, offerUrl, sourceOf } from "../shared/offer-url.js";
-import { recordAttempt, summarizeFreshness } from "./attempts.js";
+import { normalizeReportedAttemptTime, recordAttempt, summarizeFreshness } from "./attempts.js";
 import { saveObservation } from "./save-observation.js";
 import { extractOffer, type MatchedRules } from "./sources/extract.js";
 import { siteForHost } from "./sources/sites.js";
@@ -65,12 +65,9 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
   ) {
     const source = sourceOf(pageUrl);
     if (!source) return undefined;
-    const time = clientAttemptId && attemptedAt
-      ? new Date(Math.min(Date.parse(attemptedAt), Date.now())).toISOString()
-      : undefined;
     return recordAttempt(database, retailerId, {
       productId: null, itemId: itemIdFromPageUrl(pageUrl), source, status, reason,
-    }, time, clientAttemptId);
+    }, attemptedAt, clientAttemptId);
   }
 
   const alreadyRecorded = { code: "ATTEMPT_ALREADY_RECORDED", message: "Riven already recorded this check." };
@@ -258,12 +255,16 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
 
   app.post("/api/v1/attempts", async (request, reply) => {
     const parsed = AttemptReportSchema.safeParse(request.body);
+    const invalidTime = { code: "INVALID_ATTEMPT_TIME", message: "A delayed attempt needs a UUID and a valid time within the reporting window." };
     if (!parsed.success) {
-      return reply.code(400).send({ code: "INVALID_ATTEMPT", message: "pageUrl, status and reason are required." });
+      if (parsed.error.issues.some((issue) => issue.path[0] === "attemptedAt")) return reply.code(400).send(invalidTime);
+      return reply.code(400).send({ code: "INVALID_ATTEMPT", message: "Check the attempt fields." });
     }
     const { pageUrl, status, reason, clientAttemptId, attemptedAt } = parsed.data;
+    const reportTime = attemptedAt && clientAttemptId ? normalizeReportedAttemptTime(attemptedAt) : undefined;
+    if (attemptedAt !== undefined && !reportTime) return reply.code(400).send(invalidTime);
     const attempt = await recordExtensionFailure(
-      request.identity!.retailer.id, pageUrl, status, reason, clientAttemptId, attemptedAt,
+      request.identity!.retailer.id, pageUrl, status, reason, clientAttemptId, reportTime ?? undefined,
     );
     if (attempt === undefined) return reply.code(400).send(unsupportedSource);
     return attempt ? reply.code(201).send(attempt) : reply.code(200).send({ duplicate: true });

@@ -1,0 +1,2 @@
+export const ATTEMPT_REPORT_TTL_MS = 24 * 60 * 60 * 1000;
+export const ATTEMPT_REPORT_FUTURE_SKEW_MS = 5 * 60 * 1000;

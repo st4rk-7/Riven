@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { ATTEMPT_REPORT_TTL_MS, ATTEMPT_REPORT_FUTURE_SKEW_MS } from "../shared/attempt-report-window.js";
 import type { CollectionAttempt, OfferFreshness } from "../shared/collected-observation.js";
 
 const STALE_AFTER_MS = 12 * 60 * 60 * 1000;
@@ -21,6 +22,13 @@ export async function recordAttempt(
       attemptedAt, clientAttemptId ?? null],
   );
   return rowCount ? result : null;
+}
+
+export function normalizeReportedAttemptTime(attemptedAt: string, now = Date.now()): string | null {
+  const time = Date.parse(attemptedAt);
+  if (!Number.isFinite(time) || now - time >= ATTEMPT_REPORT_TTL_MS
+      || time - now > ATTEMPT_REPORT_FUTURE_SKEW_MS) return null;
+  return new Date(Math.min(time, now)).toISOString();
 }
 
 export function summarizeFreshness(

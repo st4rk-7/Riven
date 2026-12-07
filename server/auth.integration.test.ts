@@ -347,10 +347,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const otherCookie = await login(b);
     const itemId = "B0RIV39XXX";
     const secondItemId = "B0RIV39YYY";
-    const observedAt = "2020-01-01T09:00:00.000Z";
-    const firstFailureAt = "2020-01-01T11:00:00.000Z";
-    const secondFailureAt = "2020-01-01T12:00:00.000Z";
-    const thirdFailureAt = "2020-01-01T13:00:00.000Z";
+    const now = Date.now();
+    const hoursAgo = (hours: number) => new Date(now - hours * 60 * 60 * 1000).toISOString();
+    const observedAt = hoursAgo(16);
+    const firstFailureAt = hoursAgo(15);
+    const secondFailureAt = hoursAgo(14);
+    const thirdFailureAt = hoursAgo(13);
     const reads = [
       [a.retailer, a.product, "Amazon UK", itemId],
       [a.retailer, a.product, "Amazon UK", secondItemId],
@@ -615,7 +617,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const cookie = await login();
     const other = await login(b);
     const clientAttemptId = randomUUID();
-    const payload = { clientAttemptId, attemptedAt: "2026-01-01T09:00:00.000Z",
+    const payload = { clientAttemptId, attemptedAt: new Date(Date.now() - 60_000).toISOString(),
       pageUrl: "https://www.ebay.co.uk/itm/389832446625?var=123456789012", status: "failed", reason: "Page request did not reach Riven" };
     const report = (session: string, workspace: string) => app.inject({
       method: "POST", url: "/api/v1/attempts", headers: { ...headers(session), "x-riven-workspace": workspace }, payload,
@@ -677,6 +679,41 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect((await database.query("SELECT status FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
       [a.retailer, clientAttemptId])).rows).toEqual([{ status: "ok" }]);
     expect(await countObservations()).toBe(before + 1);
+  });
+
+  test("validates the delayed reporting window before recording an attempt", async () => {
+    const cookie = await login();
+    const now = Date.now();
+    const postAt = (clientAttemptId: string, attemptedAt: string) => app.inject({
+      method: "POST", url: "/api/v1/attempts", headers: headers(cookie),
+      payload: { pageUrl: offer.pageUrl, status: "failed", reason: "Test timestamp", attemptedAt, clientAttemptId },
+    });
+
+    for (const at of [now, now - 2 * 60 * 60 * 1000, now - (24 * 60 - 1) * 60 * 1000]) {
+      const attemptedAt = new Date(at).toISOString();
+      const valid = await postAt(randomUUID(), attemptedAt);
+      expect(valid.statusCode).toBe(201);
+      expect(valid.json().attemptedAt).toBe(attemptedAt);
+    }
+    const start = Date.now();
+    const skewed = await postAt(randomUUID(), new Date(start + 2 * 60 * 1000).toISOString());
+    expect(skewed.statusCode).toBe(201);
+    expect(Date.parse(skewed.json().attemptedAt)).toBeGreaterThanOrEqual(start);
+    expect(Date.parse(skewed.json().attemptedAt)).toBeLessThanOrEqual(Date.now());
+
+    const rejected = [];
+    for (const attemptedAt of [
+      new Date(now - 24 * 60 * 60 * 1000 - 1).toISOString(),
+      new Date(now + 10 * 60 * 1000).toISOString(),
+      "not a timestamp",
+    ]) {
+      const id = randomUUID();
+      rejected.push(id);
+      const invalid = await postAt(id, attemptedAt);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json().code).toBe("INVALID_ATTEMPT_TIME");
+    }
+    expect((await database.query("SELECT 1 FROM attempts WHERE client_attempt_id = ANY($1::uuid[])", [rejected])).rowCount).toBe(0);
   });
 
   test("rate-limits sign-ins even when a client spoofs forwarding headers", async () => {

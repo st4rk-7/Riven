@@ -1,10 +1,29 @@
 import { expect, test } from "vitest";
-import { summarizeFreshness } from "./attempts.js";
+import { ATTEMPT_REPORT_FUTURE_SKEW_MS, ATTEMPT_REPORT_TTL_MS } from "../shared/attempt-report-window.js";
+import { normalizeReportedAttemptTime, summarizeFreshness } from "./attempts.js";
 
 const success = new Date("2026-01-01T09:00:00.000Z");
 const failed = new Date("2026-01-01T11:00:00.000Z");
 const twelveHours = 12 * 60 * 60 * 1000;
 const staleAt = "2026-01-01T21:00:00.000Z";
+
+test.each([
+  [0, true],
+  [-60 * 60 * 1000, true],
+  [1 - ATTEMPT_REPORT_TTL_MS, true],
+  [-ATTEMPT_REPORT_TTL_MS, false],
+  [-ATTEMPT_REPORT_TTL_MS - 1, false],
+  [ATTEMPT_REPORT_FUTURE_SKEW_MS, true],
+  [ATTEMPT_REPORT_FUTURE_SKEW_MS + 1, false],
+])("validates delayed attempt times with an offset of %i ms", (offset, accepted) => {
+  const now = success.getTime();
+  const reported = new Date(now + offset).toISOString();
+  expect(normalizeReportedAttemptTime(reported, now)).toBe(accepted ? new Date(now + Math.min(offset, 0)).toISOString() : null);
+});
+
+test("rejects a timestamp that does not parse", () => {
+  expect(normalizeReportedAttemptTime("not a date", success.getTime())).toBeNull();
+});
 
 test.each([
   [0, false],
