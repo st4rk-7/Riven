@@ -52,7 +52,7 @@ async function main() {
       target: { tabId: tab.id! },
       func: capturePage,
       args: [site.capture, site.strip, site.blocked.source],
-    });
+    }).catch(() => []);
     const page = injection?.result;
     if (!page || "blocked" in page) {
       const reason = page ? `${site.name} showed a challenge page` : "No product found on this page";

@@ -74,6 +74,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("discoverProductCompetitors", ()
     expect(await discoverProductCompetitors(database, retailer, kettle, "www.amazon.co.uk")).toBe(0);
     const rows = await listings(kettle);
     expect(rows).toHaveLength(added);
+    const { rows: attempts } = await database.query(
+      "SELECT item_id, status FROM attempts WHERE retailer_id = $1 AND product_id = $2 ORDER BY item_id",
+      [retailer, kettle],
+    );
+    expect(attempts).toEqual(rows.map((row) => ({ item_id: row.asin, status: "ok" })));
     expect(rows.find((r) => r.asin === "B00FQJGRX4")).toMatchObject({ seller: null, match_status: "confirmed" });
     expect(rows.filter((r) => r.asin !== "B00FQJGRX4").every((r) => r.match_status === "unverified")).toBe(true);
   });
@@ -90,6 +95,21 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("discoverProductCompetitors", ()
     }
     expect(await discoverProductCompetitors(database, retailer, full, "www.amazon.co.uk")).toBe(0);
     expect(await listings(full)).toHaveLength(5);
+  });
+
+  it("records a blocked search without attributing it to a listing", async () => {
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async () => new Response("blocked", { status: 503 }));
+    try {
+      expect(await discoverProductCompetitors(database, retailer, mouse, "www.amazon.co.uk")).toBe(0);
+      const { rows: attempts } = await database.query(
+        "SELECT item_id, status FROM attempts WHERE retailer_id = $1 AND product_id = $2", [retailer, mouse],
+      );
+      expect(attempts).toEqual([{ item_id: null, status: "blocked" }]);
+      expect(await listings(mouse)).toHaveLength(0);
+    } finally {
+      vi.stubGlobal("fetch", originalFetch);
+    }
   });
 
   it("adds nothing for a product the results do not match", async () => {

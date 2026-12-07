@@ -66,10 +66,19 @@ export const AttemptReportSchema = z.object({
 
 export type AttemptReport = z.infer<typeof AttemptReportSchema>;
 
+export type OfferFreshness = {
+  lastCheckedAt: string | null;
+  lastSuccessfulAt: string | null;
+  consecutiveFailures: number;
+  checkStatus: "unknown" | "healthy" | "failing";
+  isStale: boolean;
+};
+
 // One try at collecting an offer, kept whether or not it produced an observation.
 export type CollectionAttempt = {
   id: string;
   productId: string | null;
+  itemId: string | null;
   source: string;
   status: "ok" | "blocked" | "failed";
   reason: string | null;

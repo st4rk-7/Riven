@@ -59,6 +59,9 @@ history, but none of those synthetic test records.
   notices until the server worker sends them. Failed sends retry; superseded and
   expired verification links are discarded.
 - products, observations and attempts each have a required retailer_id.
+- Migration 013 adds nullable `attempts.item_id` and indexes timed lookups by
+  retailer, source and item ID. Attempts recorded before the migration keep
+  a null item ID, since the stored fields cannot reliably identify a listing.
 - An observation or attempt may have product_id NULL. Its retailer_id remains
   required. This preserves ownership for unmatched and failed collection.
 - Composite foreign keys reject linking a retailer's observation or attempt to

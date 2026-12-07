@@ -1,0 +1,38 @@
+import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import type { CollectionAttempt, OfferFreshness } from "../shared/collected-observation.js";
+
+const STALE_AFTER_MS = 12 * 60 * 60 * 1000;
+const FAILURE_THRESHOLD = 2;
+
+export async function recordAttempt(
+  connection: Pool | PoolClient,
+  retailerId: string,
+  attempt: Omit<CollectionAttempt, "id" | "attemptedAt">,
+  attemptedAt = new Date().toISOString(),
+): Promise<CollectionAttempt> {
+  const result = { id: randomUUID(), attemptedAt, ...attempt, reason: attempt.reason?.slice(0, 300) ?? null };
+  await connection.query(
+    `INSERT INTO attempts (id, retailer_id, product_id, source, item_id, status, reason, attempted_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [result.id, retailerId, result.productId, result.source, result.itemId, result.status, result.reason, attemptedAt],
+  );
+  return result;
+}
+
+export function summarizeFreshness(
+  lastCheckedAt: Date | null,
+  lastSuccessfulAt: Date | null,
+  consecutiveFailures: number,
+  ageFallbackAt: Date | null,
+  now: number,
+): OfferFreshness {
+  const freshnessSince = lastSuccessfulAt ?? ageFallbackAt;
+  return {
+    lastCheckedAt: lastCheckedAt?.toISOString() ?? null,
+    lastSuccessfulAt: lastSuccessfulAt?.toISOString() ?? null,
+    consecutiveFailures,
+    checkStatus: consecutiveFailures >= FAILURE_THRESHOLD ? "failing" : lastCheckedAt ? "healthy" : "unknown",
+    isStale: freshnessSince !== null && now - freshnessSince.getTime() >= STALE_AFTER_MS,
+  };
+}

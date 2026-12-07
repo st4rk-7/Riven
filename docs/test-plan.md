@@ -64,7 +64,7 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 | M4 | Confirm, reject and remove an offer; the change survives a refresh | FR-04 |
 | M5 | On an Amazon product page, send it with the extension; the offer appears with source and time | FR-05 |
 | M6 | Product detail shows price history; a failed check does not remove earlier values | FR-06, FR-07 |
-| M7 | A missing price, unknown stock and an unverified match each look different | FR-11 |
+| M7 | On the competitor list and offer detail, verify that missing price, unknown stock, unverified match, repeated failures and stale data look distinct. Check that a stale offer keeps earlier price history while omitting the latest stale point and that stale values are excluded from current comparisons. | FR-11, NFR-04 |
 | M8 | Main tasks work with the keyboard only and on a narrow screen | NFR-06 |
 | M9 | A second retailer account sees none of the first account's data | NFR-01 |
 
@@ -80,7 +80,7 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 | FR-06 History | `auth.integration`: failed attempts keep observations, rollback when the attempt write fails; `crawler.test`: blocked does not erase | M6 | Skip-unchanged rule not built |
 | FR-07 Comparison | — | M6 | Own price not built; no automated UI test |
 | FR-08 to FR-10 | — | — | Not built |
-| FR-11 Honest states | `amazon.test`: no guessed price; `auth.integration`: unknown price accepted | M7 | Stale rule not built |
+| FR-11 Honest states | `auth.integration`: listing and retailer isolation, repeated failures and recovery; `attempts.test`: 12-hour boundary; `offer-history.test`: stale latest point omitted | M7 | |
 | NFR-01 Security | `auth.integration`: product isolation, ignores a client-supplied retailer, cross-site writes refused, remove only own data; `seed.integration`: each retailer sees only its data | M9 | — |
 | NFR-02 Reliability | `amazon-collector.test`: no retry after blocked | — | 10-second spacing, 3 tries not built |
 | NFR-05 Accuracy | `amazon.test`: price parsing, never guesses; `auth.integration`: missing currency refused | — | Suspect-price rule not built |
@@ -104,7 +104,7 @@ Each planned rule in the SRS gets its test in the same pull request that builds 
 | Skip unchanged (FR-06) | An identical value within 6 hours saves an attempt only |
 | Price-gap guard (FR-04) | An offer more than 40% away from confirmed offers stays `unverified` |
 | Per-product schedule (FR-05) | A paused product is not checked; a due product is |
-| Stale state (FR-11) | An offer with no successful check past the threshold is marked stale |
+| Freshness (FR-11, NFR-04) | At exactly 12 hours without a successful check, mark the offer stale. Two failed or blocked attempts mark checks failing. A success clears the failure streak and refreshes freshness even when the price is unchanged. |
 
 ## 9. Results
 

@@ -33,6 +33,26 @@ export function sourceOf(pageUrl: unknown): string | null {
   return SOURCES[new URL(pageUrl).hostname] ?? null;
 }
 
+// An unsuccessful check has no parsed offer, so only use IDs explicit in the URL.
+export function itemIdFromPageUrl(pageUrl: unknown): string | null {
+  const source = sourceOf(pageUrl);
+  if (!source || typeof pageUrl !== "string") return null;
+  const url = new URL(pageUrl);
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+
+  if (source.startsWith("Amazon ")) {
+    const asin = /\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:\/|$)/i.exec(url.pathname);
+    return asin?.[1].toUpperCase() ?? null;
+  }
+
+  const listing = /^\/itm\/(?:[^/]+\/)?(\d{12})\/?$/.exec(url.pathname);
+  if (!listing) return null;
+  const variants = url.searchParams.getAll("var");
+  if (variants.length === 0) return listing[1];
+  if (variants.length !== 1 || !/^\d{1,20}$/.test(variants[0])) return null;
+  return [listing[1], variants[0]].join(":");
+}
+
 // The page a listing lives on, or null for a source Riven cannot fetch.
 export function listingUrl(source: string, itemId: string): string | null {
   return HOSTS[source] ? `https://${HOSTS[source]}/dp/${itemId}` : null;

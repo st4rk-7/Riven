@@ -333,6 +333,19 @@ Success: 200.
 
 Returns [] when the retailer has no observations.
 
+Pass `?includeFreshness=true` to include a `freshness` object on each observation.
+It describes the current state of the listing within the signed-in retailer's
+workspace, so historical observations for the same listing share this summary.
+
+- `lastCheckedAt` is the latest attempt time, or null if no per-listing attempt is known.
+- `lastSuccessfulAt` is the latest successful attempt time, or null if none is known.
+- `consecutiveFailures` counts failed and blocked attempts since the latest success.
+- `checkStatus` is `failing` after two consecutive failures, `healthy` below that
+  threshold, or `unknown` if no per-listing attempt is known.
+- `isStale` is true after 12 hours since the last successful check. For older
+  listings without a recorded per-listing success, it uses their latest
+  observation time. That fallback leaves `lastSuccessfulAt` null.
+
 Field meanings:
 - productId: linked retailer product ID, or null when unmatched.
 - price: decimal string with two decimal places, or null.
@@ -450,6 +463,7 @@ Success: 200.
   {
     "id": "attempt-1",
     "productId": null,
+    "itemId": "B000000001",
     "source": "Amazon UK",
     "status": "failed",
     "reason": "Could not read an offer from the page.",
@@ -462,6 +476,7 @@ Returns [] when the retailer has no attempts.
 
 Field meanings:
 - productId: linked retailer product ID, or null.
+- itemId: verified marketplace listing ID, or null when it is unknown.
 - status: ok, blocked or failed.
 - reason: safe explanation, or null.
 - attemptedAt: server-generated ISO 8601 UTC timestamp.

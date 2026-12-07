@@ -50,9 +50,13 @@ async function pause(site: Site) {
 async function fetchOffer(url: string): Promise<FetchReply> {
   const site = siteForPage(url);
   if (!site) return { ok: false, error: "Riven can't read pages from this site yet." };
-  const tab = await chrome.tabs.create({ url, active: false });
+  let tabId: number | undefined;
+  let captured = false;
   try {
-    const page = await captureWhenReady(tab.id!, site);
+    ({ id: tabId } = await chrome.tabs.create({ url, active: false }));
+    if (tabId === undefined) throw new Error("Could not open a tab for the listing.");
+    const page = await captureWhenReady(tabId, site);
+    captured = true;
     if ("blocked" in page) {
       await pause(site);
       await recordAttempt(url, "blocked", `${site.name} showed a challenge page`);
@@ -62,9 +66,12 @@ async function fetchOffer(url: string): Promise<FetchReply> {
     const offer = await sendPage(url, page.html);
     return { ok: true, price: offer.price, currency: offer.currency };
   } catch (error) {
-    return { ok: false, error: (error as Error).message };
+    const message = (error as Error).message;
+    // Once sent, the server owns reporting read failures so they are counted once.
+    if (!captured) await recordAttempt(url, "failed", message);
+    return { ok: false, error: message };
   } finally {
-    await chrome.tabs.remove(tab.id!).catch(() => undefined);
+    if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => undefined);
   }
 }
 

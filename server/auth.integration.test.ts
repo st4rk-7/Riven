@@ -4,6 +4,7 @@ import { hashPassword } from "better-auth/crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { buildApp } from "./app.js";
+import { recordAttempt } from "./attempts.js";
 import { deliverQueuedRegistrationEmail, registrationSecretCodec, type RegistrationEmail } from "./registration-mail.js";
 // @ts-expect-error The standalone migration runner is JavaScript.
 import { migrate } from "../scripts/migrate.mjs";
@@ -341,6 +342,79 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const otherList = (await app.inject({ url: "/api/v1/observations", headers: headers(other) })).json();
     expect(otherList.map((o: { id: string }) => o.id)).toEqual([unlinked.json().id]);
   });
+  test("reports check freshness per retailer, marketplace and item without modifying price history", async () => {
+    const cookie = await login();
+    const otherCookie = await login(b);
+    const itemId = "B0RIV39XXX";
+    const secondItemId = "B0RIV39YYY";
+    const observedAt = "2020-01-01T09:00:00.000Z";
+    const firstFailureAt = "2020-01-01T11:00:00.000Z";
+    const secondFailureAt = "2020-01-01T12:00:00.000Z";
+    const thirdFailureAt = "2020-01-01T13:00:00.000Z";
+    const reads = [
+      [a.retailer, a.product, "Amazon UK", itemId],
+      [a.retailer, a.product, "Amazon UK", secondItemId],
+      [a.retailer, a.product, "Amazon US", itemId],
+      [b.retailer, b.product, "Amazon UK", itemId],
+    ];
+    const report = async (status: "failed" | "blocked", at: string) => {
+      const response = await app.inject({ method: "POST", url: "/api/v1/attempts", headers: headers(cookie),
+        payload: { pageUrl: `https://www.amazon.co.uk/dp/${itemId}`, status, reason: "Synthetic check" } });
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({ productId: null, itemId, source: "Amazon UK", status });
+      await database.query("UPDATE attempts SET attempted_at = $1 WHERE id = $2", [at, response.json().id]);
+    };
+    const read = async (session: string) => {
+      const response = await app.inject({ url: "/api/v1/observations?includeFreshness=true", headers: headers(session) });
+      expect(response.statusCode).toBe(200);
+      return response.json<Array<{ source: string; itemId: string; observedAt: string; price: string }>>()
+        .filter((row) => row.itemId === itemId || row.itemId === secondItemId);
+    };
+    const primary = async () => (await read(cookie)).find((row) => row.itemId === itemId && row.source === "Amazon UK");
+    try {
+      for (const reading of reads) {
+        await database.query(`INSERT INTO observations
+          (retailer_id, product_id, source, item_id, product_name, price, currency, availability, observed_at, collected_via)
+          VALUES ($1, $2, $3, $4, 'Synthetic mouse', '20.00', 'GBP', 'unknown', $5, 'extension')`, [...reading, observedAt]);
+      }
+      const attempt = { productId: a.product, source: "Amazon UK", itemId, status: "ok", reason: null } as const;
+      await recordAttempt(database, a.retailer, attempt, observedAt);
+      await report("failed", firstFailureAt);
+      expect(await primary()).toMatchObject({
+        price: "20.00", observedAt, freshness: { lastCheckedAt: firstFailureAt, lastSuccessfulAt: observedAt,
+          checkStatus: "healthy", consecutiveFailures: 1, isStale: true },
+      });
+      await report("blocked", secondFailureAt);
+      expect(await primary()).toMatchObject({
+        freshness: { lastCheckedAt: secondFailureAt, lastSuccessfulAt: observedAt, checkStatus: "failing", consecutiveFailures: 2 },
+      });
+      await report("failed", thirdFailureAt);
+      const unaffected = { freshness: { lastCheckedAt: null, lastSuccessfulAt: null, consecutiveFailures: 0, checkStatus: "unknown" } };
+      expect(await read(cookie)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ itemId, source: "Amazon UK",
+          freshness: expect.objectContaining({ consecutiveFailures: 3, checkStatus: "failing" }) }),
+        expect.objectContaining({ itemId: secondItemId, source: "Amazon UK",
+          freshness: expect.objectContaining(unaffected.freshness) }),
+        expect.objectContaining({ itemId, source: "Amazon US", freshness: expect.objectContaining(unaffected.freshness) }),
+      ]));
+      expect(await read(otherCookie)).toEqual([
+        expect.objectContaining({ itemId, source: "Amazon UK", freshness: expect.objectContaining(unaffected.freshness) }),
+      ]);
+
+      // Simulate RIV-40 keeping the original observation after an unchanged successful check.
+      const recentSuccess = new Date().toISOString();
+      await recordAttempt(database, a.retailer, attempt, recentSuccess);
+      expect(await primary()).toMatchObject({ price: "20.00", observedAt,
+        freshness: { lastCheckedAt: recentSuccess, lastSuccessfulAt: recentSuccess, checkStatus: "healthy",
+          consecutiveFailures: 0, isStale: false } });
+      expect(await read(cookie)).toHaveLength(3);
+    } finally {
+      const keys = [[a.retailer, b.retailer], [itemId, secondItemId]];
+      await database.query("DELETE FROM attempts WHERE retailer_id = ANY($1::text[]) AND item_id = ANY($2::text[])", keys);
+      await database.query("DELETE FROM observations WHERE retailer_id = ANY($1::text[]) AND item_id = ANY($2::text[])", keys);
+    }
+  });
+
   test("accepts unknown prices, rejects missing currency and preserves observations after failed attempts", async () => {
     const cookie = await login();
     expect((await app.inject({ method: "POST", url: "/api/v1/observations", headers: headers(cookie),
@@ -383,7 +457,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       payload: { pageUrl: offer.pageUrl, html: "<html><body>Nothing here</body></html>" } });
     expect(unreadable.statusCode).toBe(422);
     const attempts = (await app.inject({ url: "/api/v1/attempts", headers: headers(cookie) })).json();
-    expect(attempts[0]).toMatchObject({ status: "failed", reason: expect.stringContaining("no product title") });
+    expect(attempts[0]).toMatchObject({ itemId: offer.itemId, status: "failed", reason: expect.stringContaining("no product title") });
     const other = await app.inject({ method: "POST", url: "/api/v1/pages", headers: headers(cookie),
       payload: { pageUrl: "https://example.com/item", html } });
     expect(other.json().code).toBe("UNSUPPORTED_SOURCE");

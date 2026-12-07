@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { recordAttempt } from "./attempts.js";
 import { listingUrl, saveObservation } from "./save-observation.js";
 import { collectAmazonOffer } from "./sources/amazon-collector.js";
 
@@ -71,16 +71,15 @@ async function saveCrawlResult(
   target: CrawlTarget,
   result: Awaited<ReturnType<typeof collectTarget>>,
 ): Promise<void> {
+  const itemId = result.status === "ok" ? result.offer.itemId || target.itemId : target.itemId;
   if (result.status === "ok") {
-    await saveObservation(connection, target.retailerId, { ...result.offer, itemId: result.offer.itemId || target.itemId },
+    await saveObservation(connection, target.retailerId, { ...result.offer, itemId },
       target.source, "crawler", new Date(result.observedAt), result.rules);
   }
-  await connection.query(
-    `INSERT INTO attempts (id, retailer_id, product_id, source, status, reason, attempted_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [randomUUID(), target.retailerId, target.productId, target.source, result.status,
-      result.status === "ok" ? null : result.reason, result.observedAt],
-  );
+  await recordAttempt(connection, target.retailerId, {
+    productId: target.productId, source: target.source, itemId, status: result.status,
+    reason: result.status === "ok" ? null : result.reason,
+  }, result.observedAt);
 }
 
 // Every listing linked to a product (unless the retailer rejected it), plus each product's own item ID.

@@ -7,7 +7,7 @@ import { Badge } from "../calui/Badge";
 import { Button } from "../calui/Button";
 import { averagePrice, formatPrice, formatTime, lowestPrice, type Product } from "../data";
 import type { ProductEditInput } from "../riven-api";
-import { MatchBadge, StockBadge } from "../status";
+import { FreshnessBadges, MatchBadge, StockBadge } from "../status";
 import { RemoveButton } from "../RemoveButton";
 
 // Same list structure as Cal.diy's Event Types / Bookings lists.
@@ -32,7 +32,7 @@ export function Competitors({
   // Resolves to a message for the retailer, or null when a price was saved.
   onFetchOffer?: (url: string) => Promise<string | null>;
 }) {
-  const inStock = product.offers.filter((o) => o.availability === "in_stock").length;
+  const inStock = product.offers.filter((o) => o.availability === "in_stock" && !o.freshness?.isStale).length;
   const [editing, setEditing] = useState(false);
   const [fetchingId, setFetchingId] = useState<string | null>(null);
   const [fetchNotice, setFetchNotice] = useState<string | null>(null);
@@ -124,10 +124,10 @@ export function Competitors({
                 <button
                   type="button"
                   onClick={() => onOpenOffer(o.id)}
-                  className="group flex w-full max-w-full items-center justify-between overflow-hidden px-4 py-4 text-left sm:px-6">
+                  className="group flex w-full max-w-full items-center justify-between overflow-hidden px-4 py-4 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--riven-blue-deep)] sm:px-6">
                   <div className="relative flex-1 overflow-hidden pr-4 text-sm">
                     <span className="break-words font-semibold text-default ltr:mr-1 rtl:ml-1">{o.seller}</span>
-                    <small className="hidden font-normal text-subtle leading-4 sm:inline">/{o.source}</small>
+                    <small className="font-normal text-subtle leading-4">/{o.source}</small>
                     <p className="mt-1 line-clamp-2 break-words text-subtle">{o.productName}</p>
                     <div className="mt-2 flex flex-wrap gap-2">
                       <Badge variant="gray" startIcon="tag">
@@ -136,12 +136,16 @@ export function Competitors({
                       <StockBadge value={o.availability} />
                       <MatchBadge value={o.matchStatus} />
                       <Badge variant="gray" startIcon="clock">
-                        {formatTime(o.observedAt)}
+                        Price collected: {formatTime(o.observedAt)}
                       </Badge>
                       <Badge variant={o.collectedVia === "crawler" ? "blue" : "gray"}>
                         {o.collectedVia === "crawler" ? "Scheduled" : "Extension"}
                       </Badge>
+                      <FreshnessBadges value={o.freshness} />
                     </div>
+                    <p className="mt-1 text-xs text-subtle">
+                      Last checked: {o.freshness?.lastCheckedAt ? formatTime(o.freshness.lastCheckedAt) : "Unknown"}
+                    </p>
                   </div>
                 </button>
                 {o.url && onFetchOffer && (
@@ -194,7 +198,7 @@ export function Competitors({
         </ul>
       </div>
       <p className="text-subtle text-sm">
-        Only confirmed matches are used for the lowest-price and average comparisons.{" "}
+        Only confirmed offers with fresh prices are used for the lowest-price and average comparisons.{" "}
         {product.ownPrice ? "Your price is the one you entered under Edit product." : "Set your own price under Edit product."}
       </p>
 

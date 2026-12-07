@@ -1,3 +1,4 @@
+import type { OfferFreshness } from "../shared/collected-observation.js";
 import { Badge } from "./calui/Badge";
 import type { Availability, MatchStatus } from "./data";
 
@@ -21,4 +22,13 @@ export function StockBadge({ value }: { value: Availability }) {
 export function MatchBadge({ value }: { value: MatchStatus }) {
   const m = match[value];
   return <Badge variant={m.variant}>{m.label}</Badge>;
+}
+
+export function FreshnessBadges({ value }: { value?: OfferFreshness }) {
+  return (
+    <>
+      {value?.checkStatus === "failing" && <Badge variant="red">Check failing</Badge>}
+      {value?.isStale && <Badge variant="warning">Stale</Badge>}
+    </>
+  );
 }
