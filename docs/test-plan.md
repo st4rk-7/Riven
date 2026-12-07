@@ -64,7 +64,7 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 | M4 | Confirm, reject and remove an offer; the change survives a refresh | FR-04 |
 | M5 | On an Amazon product page, send it with the extension; the offer appears with source and time | FR-05 |
 | M6 | Product detail shows price history; a failed check does not remove earlier values | FR-06, FR-07 |
-| M7 | On the competitor list and offer detail, verify that missing price, unknown stock, unverified match, repeated failures and stale data look distinct. Check that a stale offer keeps earlier price history while omitting the latest stale point, and that price histories in different currencies use separate charts. | FR-11, NFR-04 |
+| M7 | On the competitor list and offer detail, verify that missing price, unknown stock, unverified match, repeated failures and stale data look distinct. Verify that stale offers leave current lowest price, average and in-stock counts. Earlier valid history stays visible, the latest stale point is omitted, and each currency has its own chart. Leave the page open across the 12-hour deadline and check that the badge and chart update without a reload. A successful refresh clears the failure state and restores current comparisons. | FR-11, NFR-04 |
 | M8 | Main tasks work with the keyboard only and on a narrow screen | NFR-06 |
 | M9 | A second retailer account sees none of the first account's data | NFR-01 |
 | M10 | Send a page with the extension. On capture or submit failure, the popup shows a safe status and allows retry. A lost response shows an unconfirmed result while the page can still save. When connected again, queued capture-failure reports stay in their original workspace and each action settles once. | FR-06, NFR-01, NFR-02 |
