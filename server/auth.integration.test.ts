@@ -637,7 +637,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect((await database.query("SELECT 1 FROM attempts WHERE client_attempt_id = $1", [clientAttemptId])).rowCount).toBe(2);
   });
 
-  test("a page still saving when the client reconciles can complete exactly once", async () => {
+  test("overlapping page submissions after an unconfirmed lookup record one observation and attempt", async () => {
     const [cookie, other] = [await login(), await login(b)];
     const clientAttemptId = randomUUID();
     const extensionHeaders = { origin: config.extensionOrigin, cookie, "x-riven-workspace": a.retailer };
@@ -652,28 +652,30 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     )).rows[0].count);
     const before = await countObservations();
     const lock = await database.connect();
+    const waitingToSave = async () => (await database.query(
+      "SELECT count(*)::int AS waiting FROM pg_locks WHERE relation = 'observations'::regclass AND mode = 'RowExclusiveLock' AND NOT granted",
+    )).rows[0].waiting;
     const saving = await (async () => {
       try {
         await lock.query("BEGIN");
         await lock.query("LOCK TABLE observations IN SHARE MODE");
         const inFlight = submit();
-        await expect.poll(async () => (await database.query(
-          "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'observations'::regclass AND mode = 'RowExclusiveLock' AND NOT granted) AS waiting",
-        )).rows[0].waiting, { timeout: 4000 }).toBe(true);
+        await expect.poll(waitingToSave, { timeout: 4000 }).toBe(1);
         const lookup = await app.inject({ url: reconcileUrl, headers: extensionHeaders });
         expect(lookup.statusCode).toBe(404);
         expect(lookup.json().code).toBe("ATTEMPT_NOT_FOUND");
-        return { inFlight };
+        const retryInFlight = submit();
+        await expect.poll(waitingToSave, { timeout: 4000 }).toBe(2);
+        return [inFlight, retryInFlight];
       } finally {
         await lock.query("ROLLBACK");
         lock.release();
       }
     })();
 
-    expect((await saving.inFlight).statusCode).toBe(201);
-    const retry = await submit();
-    expect(retry.statusCode).toBe(409);
-    expect(retry.json().code).toBe("ATTEMPT_ALREADY_RECORDED");
+    const outcomes = await Promise.all(saving);
+    expect(outcomes.map(({ statusCode }) => statusCode).sort()).toEqual([201, 409]);
+    expect(outcomes.find(({ statusCode }) => statusCode === 409)?.json().code).toBe("ATTEMPT_ALREADY_RECORDED");
     expect((await app.inject({ url: reconcileUrl, headers: extensionHeaders })).json()).toEqual({ status: "ok" });
     expect((await app.inject({ url: reconcileUrl, headers: headers(other) })).statusCode).toBe(404);
     expect((await database.query("SELECT status FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
