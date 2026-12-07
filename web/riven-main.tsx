@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import Shell from "./calui/Shell";
 import { Button } from "./calui/Button";
 import { api, ApiError, type NewProductInput, type ProductEditInput, type Session } from "./riven-api";
-import { buildCatalog, UNLINKED_ID, type Product } from "./data";
+import { applyFreshnessDeadlines, buildCatalog, UNLINKED_ID, type Product } from "./data";
 import { fetchWithExtension } from "./extension-bridge";
 import { SignIn } from "./screens/SignIn";
 import { Search } from "./screens/Search";
@@ -24,6 +24,7 @@ type Page =
   | { name: "detail"; productId: string; offerId: string };
 
 const DEFAULT_PAGE: Page = { name: "search" };
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function readHistoryPage(state: unknown): Page | null {
   if (!state || typeof state !== "object") return null;
@@ -77,6 +78,7 @@ function RivenApp() {
     status: "loading",
   });
   const [loadKey, setLoadKey] = useState(0);
+  const [freshnessClock, setFreshnessClock] = useState(Date.now);
   const [isDiscovering, setIsDiscovering] = useState(false);
 
   useEffect(() => {
@@ -281,8 +283,21 @@ function RivenApp() {
     };
   }, [session, loadKey]);
 
-  const availableProducts =
-    catalog.status === "ready" ? catalog.items : [];
+  const { items: availableProducts, nextStaleAt } = useMemo(
+    () => catalog.status === "ready"
+      ? applyFreshnessDeadlines(catalog.items, freshnessClock)
+      : { items: [], nextStaleAt: null },
+    [catalog, freshnessClock],
+  );
+
+  useEffect(() => {
+    if (nextStaleAt === null) return;
+
+    // Only wake at the next offer deadline. The server supplies each deadline with the observed price.
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, nextStaleAt - Date.now()));
+    const timer = window.setTimeout(() => setFreshnessClock(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [freshnessClock, nextStaleAt]);
 
   const product =
     "productId" in page

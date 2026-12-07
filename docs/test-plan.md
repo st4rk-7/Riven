@@ -104,7 +104,7 @@ Each planned rule in the SRS gets its test in the same pull request that builds 
 | Skip unchanged (FR-06) | An identical value within 6 hours saves an attempt only |
 | Price-gap guard (FR-04) | An offer more than 40% away from confirmed offers stays `unverified` |
 | Per-product schedule (FR-05) | A paused product is not checked; a due product is |
-| Freshness (FR-11, NFR-04) | At exactly 12 hours without a successful check, mark the offer stale. Two failed or blocked attempts mark checks failing. A success clears the failure streak and refreshes freshness even when the price is unchanged. |
+| Freshness (FR-11, NFR-04) | At exactly 12 hours without a successful check, mark the offer stale. Two failed or blocked attempts mark checks failing. A success clears the failure streak and refreshes freshness even when the price is unchanged. With the detail page left open across its deadline, the badge and chart update without reloading the page. |
 
 ## 9. Results
 

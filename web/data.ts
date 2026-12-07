@@ -92,6 +92,28 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
   return catalog;
 }
 
+export function applyFreshnessDeadlines(products: Product[], now: number): { items: Product[]; nextStaleAt: number | null } {
+  let nextStaleAt = Infinity;
+  const items = products.map((product) => {
+    let changed = false;
+    const offers = product.offers.map((offer) => {
+      const { freshness } = offer;
+      if (!freshness?.staleAt || freshness.isStale) return offer;
+
+      const deadline = Date.parse(freshness.staleAt);
+      if (deadline <= now) {
+        changed = true;
+        return { ...offer, freshness: { ...freshness, isStale: true } };
+      }
+      if (deadline < nextStaleAt) nextStaleAt = deadline;
+      return offer;
+    });
+    return changed ? { ...product, offers } : product;
+  });
+
+  return { items, nextStaleAt: Number.isFinite(nextStaleAt) ? nextStaleAt : null };
+}
+
 export function chartHistory(offer: Pick<Offer, "history" | "freshness">): PricePoint[] {
   return offer.freshness?.isStale ? offer.history.slice(0, -1) : offer.history;
 }
