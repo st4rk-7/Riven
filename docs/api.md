@@ -461,17 +461,25 @@ unreadable pages and detected challenge pages record `failed` and `blocked`
 attempts respectively and return 422.
 
 `POST /api/v1/pages`, `POST /api/v1/observations` and `POST /api/v1/attempts`
-accept an optional `clientAttemptId` UUID. Extension clients can reuse the
+accept an optional `clientAttemptId` UUID. The current extension reuses the
 same UUID for the initial page submission and any fallback report. The first
 committed terminal attempt wins within the signed-in retailer. Replaying a
 report returns 200 with `{"duplicate":true}`. Submitting an observation for
 an already recorded action returns 409 `ATTEMPT_ALREADY_RECORDED` and rolls
 back the extra observation. Older extension versions can omit the UUID.
 
-Clients can confirm their workspace through `GET /api/v1/auth/me` before
+The extension confirms its workspace through `GET /api/v1/auth/me` before
 collecting. `X-Riven-Workspace` is an optional guard against a workspace
 change. A mismatch returns 409 `WORKSPACE_CHANGED` before the operation runs.
 The verified session always determines ownership.
+
+After an ambiguous submission error, the extension only retries the
+failure report through its existing startup and alarm handlers. It stores
+the UUID, canonical marketplace URL, status and safe reason, with workspace
+and attempt time in the local queue key. It keeps up to 50 reports for 24
+hours and retries them only in the original workspace. Captured HTML is
+held only for the initial submission. Update the server before releasing
+the extension version that uses this retry protocol.
 
 ### GET /api/v1/attempts
 
