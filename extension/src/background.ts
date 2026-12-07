@@ -7,7 +7,9 @@ import {
 
 // "Fetch" from the Riven website, and the background checks: open the page in a background tab, take only
 // its product part, send it to Riven, then close the tab. Only Riven's own pages can ask (externally_connectable).
-export type FetchReply = { ok: true; price: string | null; currency: string | null } | { ok: false; error: string };
+export type FetchReply =
+  | { ok: true; price: string | null; currency: string | null; alreadySaved?: true }
+  | { ok: false; error: string; unconfirmed?: true };
 
 const READ_TIMEOUT_MS = 30_000;
 const POLL_MS = 800;
@@ -69,14 +71,18 @@ async function fetchOffer(url: string, workspace?: string): Promise<FetchReply> 
       return { ok: false, error: paused ? `${reason} Checks on it are paused for 6 hours. ${report}` : `${reason} ${report}` };
     }
     const offer = await sendPage(action, page.html);
-    return { ok: true, price: offer.price, currency: offer.currency };
+    return offer
+      ? { ok: true, price: offer.price, currency: offer.currency }
+      : { ok: true, price: null, currency: null, alreadySaved: true };
   } catch (error) {
-    if (error instanceof CollectionError && error.recordedStatus === "blocked") {
+    if (error instanceof CollectionError && error.outcome === "blocked") {
       await pause(site).catch(() => undefined);
     }
     const message = action ? await reportFailedCheck(action, error)
       : error instanceof CollectionError ? error.message : "Riven could not start the check.";
-    return { ok: false, error: message };
+    return error instanceof CollectionError && error.outcome === "unknown"
+      ? { ok: false, error: message, unconfirmed: true }
+      : { ok: false, error: message };
   } finally {
     if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => undefined);
   }

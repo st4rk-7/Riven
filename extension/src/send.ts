@@ -23,7 +23,7 @@ export type SavedOffer = {
 export type CollectionAction = { workspace: string; pageUrl: string; clientAttemptId: string };
 
 export class CollectionError extends Error {
-  constructor(message: string, readonly recordedStatus?: "failed" | "blocked" | "unknown") {
+  constructor(message: string, readonly outcome: "capture-failed" | "failed" | "blocked" | "unknown" = "capture-failed") {
     super(message);
   }
 }
@@ -70,27 +70,39 @@ export function collectionAction(workspace: string, pageUrl: string): Collection
   return { workspace, pageUrl, clientAttemptId: crypto.randomUUID() };
 }
 
-export async function sendPage({ workspace, pageUrl, clientAttemptId }: CollectionAction, html: string): Promise<SavedOffer> {
+// Reconcile an uncertain submission without sending another attempt or keeping the page.
+async function reconcilePage({ workspace, clientAttemptId }: CollectionAction, alreadyRecorded: boolean): Promise<null> {
+  const response = await call("/attempts/" + clientAttemptId, workspace).catch(() => null);
+  const result = response?.ok ? await response.json().catch(() => null) : null;
+  if (result?.status === "ok") return null;
+  if (result?.status === "blocked") throw new CollectionError("The marketplace showed a challenge page.", "blocked");
+  if (result?.status === "failed") throw new CollectionError("Riven recorded this check as unsuccessful.", "failed");
+
+  const message = alreadyRecorded
+    ? "Riven already recorded this check. Refresh the dashboard to see its result."
+    : "Riven has not confirmed this check yet. Refresh the dashboard to see whether it completed.";
+  throw new CollectionError(message, "unknown");
+}
+
+// A null result means Riven confirmed a save whose original response was unavailable.
+export async function sendPage(action: CollectionAction, html: string): Promise<SavedOffer | null> {
+  const { workspace, pageUrl, clientAttemptId } = action;
   const response = await call("/pages", workspace, { pageUrl, html, clientAttemptId }).catch(() => null);
-  if (!response) throw new CollectionError("Riven could not confirm the page submission.");
-  const body = await response.json().catch(() => null);
-  if (response.status === 401) throw new CollectionError("Sign in to Riven in this Chrome profile first.");
-  if (response.status === 409 && body?.code === "WORKSPACE_CHANGED") {
-    throw new CollectionError("Your Riven workspace changed during this check.");
+  const body = response ? await response.json().catch(() => null) : null;
+  if (response?.status === 401) {
+    throw new CollectionError("Sign in to Riven in this Chrome profile first.", "unknown");
   }
-  if (body?.code === "ATTEMPT_ALREADY_RECORDED") {
-    throw new CollectionError("Riven already recorded this check.", "unknown");
+  if (response?.status === 409 && body?.code === "WORKSPACE_CHANGED") {
+    throw new CollectionError("Your Riven workspace changed during this check.", "unknown");
   }
-  if (response.status === 422 && body?.code === "UNREADABLE_PAGE") {
+  if (response?.status === 422 && body?.code === "UNREADABLE_PAGE") {
     throw new CollectionError("Riven could not read a valid offer from this page.", "failed");
   }
-  if (response.status === 422 && body?.code === "BLOCKED_PAGE") {
+  if (response?.status === 422 && body?.code === "BLOCKED_PAGE") {
     throw new CollectionError("The marketplace showed a challenge page.", "blocked");
   }
-  if (!response.ok || typeof body?.observedAt !== "string") {
-    throw new CollectionError("Riven could not confirm the page submission (HTTP " + response.status + ").");
-  }
-  return body;
+  if (response?.ok && typeof body?.observedAt === "string") return body;
+  return reconcilePage(action, body?.code === "ATTEMPT_ALREADY_RECORDED");
 }
 
 function readPendingAttempt(key: string, value: unknown, now: number): PendingAttempt | null {
@@ -161,7 +173,7 @@ export async function recordAttempt(action: CollectionAction, status: AttemptRep
 
 export async function reportFailedCheck(action: CollectionAction, error: unknown): Promise<string> {
   const message = error instanceof CollectionError ? error.message : "Chrome could not read the listing tab.";
-  if (error instanceof CollectionError && error.recordedStatus) return message;
+  if (error instanceof CollectionError && error.outcome !== "capture-failed") return message;
   return message + " " + await recordAttempt(action, "failed", message);
 }
 

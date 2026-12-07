@@ -67,7 +67,7 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 | M7 | On the competitor list and offer detail, verify that missing price, unknown stock, unverified match, repeated failures and stale data look distinct. Check that a stale offer keeps earlier price history while omitting the latest stale point, and that price histories in different currencies use separate charts. | FR-11, NFR-04 |
 | M8 | Main tasks work with the keyboard only and on a narrow screen | NFR-06 |
 | M9 | A second retailer account sees none of the first account's data | NFR-01 |
-| M10 | Send a page with the extension. On capture or submit failure, the popup shows a safe status and allows retry. When connected again, queued reports stay in their original workspace and each action settles once. | FR-06, NFR-01, NFR-02 |
+| M10 | Send a page with the extension. On capture or submit failure, the popup shows a safe status and allows retry. A lost response shows an unconfirmed result while the page can still save. When connected again, queued capture-failure reports stay in their original workspace and each action settles once. | FR-06, NFR-01, NFR-02 |
 
 ## 7. Requirement coverage
 

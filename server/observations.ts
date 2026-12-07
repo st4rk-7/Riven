@@ -269,6 +269,17 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
     return attempt ? reply.code(201).send(attempt) : reply.code(200).send({ duplicate: true });
   });
 
+  app.get("/api/v1/attempts/:clientAttemptId", async (request, reply) => {
+    const { clientAttemptId } = request.params as { clientAttemptId: string };
+    const parsed = ClientAttemptIdSchema.safeParse(clientAttemptId);
+    if (!parsed.success || !parsed.data) return reply.code(400).send(invalidAttemptId);
+    const { rows: [attempt] } = await database.query(
+      "SELECT status FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
+      [request.identity!.retailer.id, parsed.data],
+    );
+    return attempt ?? reply.code(404).send({ code: "ATTEMPT_NOT_FOUND", message: "No completed check was found." });
+  });
+
   app.get("/api/v1/attempts", async (request) => {
     const { rows } = await database.query(`SELECT id, product_id AS "productId", item_id AS "itemId", source, status, reason,
       attempted_at AS "attemptedAt" FROM attempts WHERE retailer_id = $1 ORDER BY attempted_at DESC, id`,

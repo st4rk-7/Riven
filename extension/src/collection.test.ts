@@ -49,6 +49,7 @@ function setup(pageUrl = amazonUrl) {
     if (path === "/auth/me") return Response.json({ retailer: { id: "store-a" } });
     if (path === "/pages") return Response.json(saved, { status: 201 });
     if (path === "/attempts") return Response.json({ id: "fixture-attempt" }, { status: 201 });
+    if (path.startsWith("/attempts/")) return Response.json({ code: "ATTEMPT_NOT_FOUND" }, { status: 404 });
     return Response.json({ listings: [] });
   });
   vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
@@ -127,25 +128,58 @@ test("keeps the background pause when the server identifies a challenge page", a
   expect(fixture.pending.pausedUntil).toBeDefined();
 });
 
-test("uses the same ID if the server committed a page but its response was lost", async () => {
+test("reconciles a lost response with the existing successful attempt ID", async () => {
   const fixture = setup();
   const defaultHandler = fixture.handler.getMockImplementation()!;
   fixture.handler.mockImplementation((call) => {
     if (call.path === "/pages") return Promise.reject(new TypeError("Connection interrupted"));
-    if (call.path === "/attempts") return Promise.resolve(Response.json({ duplicate: true }));
+    if (call.path.startsWith("/attempts/")) return Promise.resolve(Response.json({ status: "ok" }));
     return defaultHandler(call);
   });
-  expect(await fixture.backgroundFetch()).toMatchObject({ ok: false, error: expect.stringContaining("already recorded") });
+  expect(await fixture.backgroundFetch()).toMatchObject({ ok: true });
   const submitted = fixture.calls.find(({ path }) => path === "/pages")!;
-  expect(fixture.reports()).toHaveLength(1);
-  expect(fixture.reports()[0].body.clientAttemptId).toBe(submitted.body.clientAttemptId);
+  expect(fixture.calls.at(-1)).toMatchObject({ path: "/attempts/" + submitted.body.clientAttemptId, workspace: "store-a" });
+  expect(fixture.reports()).toHaveLength(0);
+  expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(7);
   expect(Object.keys(fixture.pending)).toHaveLength(0);
 });
 
-test("queues a failed send, retries it only for its original workspace and keeps the original check time", async () => {
-  const fixture = setup(ebayUrl);
+test("recognizes a duplicate page submission with an existing successful result", async () => {
+  const fixture = setup();
   const defaultHandler = fixture.handler.getMockImplementation()!;
-  fixture.handler.mockImplementation((call) => call.path === "/pages" || call.path === "/attempts"
+  fixture.handler.mockImplementation((call) => {
+    if (call.path === "/pages") return Promise.resolve(Response.json({ code: "ATTEMPT_ALREADY_RECORDED" }, { status: 409 }));
+    if (call.path.startsWith("/attempts/")) return Promise.resolve(Response.json({ status: "ok" }));
+    return defaultHandler(call);
+  });
+  const click = await fixture.openPopup();
+  await click();
+  expect(fixture.result.innerHTML).toContain("Riven saved this check");
+  expect(fixture.reports()).toHaveLength(0);
+});
+
+test("does not report a failed attempt while a timed-out page remains unconfirmed", async () => {
+  const fixture = setup();
+  const defaultHandler = fixture.handler.getMockImplementation()!;
+  fixture.handler.mockImplementation((call) => call.path === "/pages"
+    ? Promise.reject(new DOMException("Page request timed out", "TimeoutError"))
+    : defaultHandler(call));
+  expect(await fixture.backgroundFetch()).toMatchObject({
+    ok: false, error: "Riven has not confirmed this check yet. Refresh the dashboard to see whether it completed.",
+  });
+  const submitted = fixture.calls.find(({ path }) => path === "/pages")!;
+  expect(fixture.calls.at(-1)).toMatchObject({ path: "/attempts/" + submitted.body.clientAttemptId, workspace: "store-a" });
+  expect(fixture.calls.filter(({ path }) => path === "/pages")).toHaveLength(1);
+  expect(fixture.reports()).toHaveLength(0);
+  expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(7);
+  expect(Object.keys(fixture.pending)).toHaveLength(0);
+});
+
+test("queues a known capture failure if reporting loses connectivity, then retries in its own workspace", async () => {
+  const fixture = setup(ebayUrl);
+  fixture.create.mockRejectedValueOnce(new Error("Could not open the tab"));
+  const defaultHandler = fixture.handler.getMockImplementation()!;
+  fixture.handler.mockImplementation((call) => call.path === "/attempts"
     ? Promise.reject(new TypeError("Connection interrupted"))
     : defaultHandler(call));
   expect(await fixture.backgroundFetch()).toMatchObject({ ok: false, error: expect.stringContaining("will be reported") });
@@ -235,8 +269,8 @@ test("popup is disabled during the save and can be retried after an API error", 
   complete(Response.json({}, { status: 503 }));
   await inProgress;
   expect(fixture.button.disabled).toBe(false);
-  expect(fixture.status.textContent).toContain("could not confirm");
-  expect(fixture.reports()).toHaveLength(1);
+  expect(fixture.status.textContent).toContain("not confirmed");
+  expect(fixture.reports()).toHaveLength(0);
 });
 
 test("popup renders the saved-offer result without posting a failure", async () => {

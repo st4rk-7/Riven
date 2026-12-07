@@ -77,7 +77,9 @@ async function main() {
         status.textContent = `${reason} ${await recordAttempt(action, "blocked", reason)}`;
         return;
       }
-      render(await sendPage(action, page.html));
+      const offer = await sendPage(action, page.html);
+      if (offer) render(offer);
+      else show('<p class="ok">Riven saved this check. Refresh the dashboard to see the result.</p>');
       saved = true;
     } catch (error) {
       status.className = "error";

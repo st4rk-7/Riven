@@ -475,13 +475,20 @@ collecting. `X-Riven-Workspace` is an optional guard against a workspace
 change. A mismatch returns 409 `WORKSPACE_CHANGED` before the operation runs.
 The verified session always determines ownership.
 
-After an ambiguous submission error, the extension only retries the
-failure report through its existing startup and alarm handlers. It stores
-the UUID, canonical marketplace URL, status and safe reason, with workspace
-and attempt time in the local queue key. It keeps up to 50 reports for 24
-hours and retries them only in the original workspace. Captured HTML is
-held only for the initial submission. Update the server before releasing
-the extension version that uses this retry protocol.
+After a missing or ambiguous page response, or an already-recorded reply,
+the extension checks `GET /api/v1/attempts/:clientAttemptId` with the same UUID
+and workspace. The endpoint returns 200 with `{"status":"ok"}`, `failed` or
+`blocked` for a terminal attempt in that retailer. A 404 means there is no
+completed result visible yet. The extension shows an unconfirmed result
+when it cannot determine the outcome. A check that reaches the server can
+still complete after the client times out.
+
+Known capture failures can be queued through the existing startup and alarm
+handlers. The queue stores the UUID, canonical marketplace URL, status and
+safe reason, with workspace and attempt time in the local queue key. Up to
+50 reports are retained for less than 24 hours and retried only in their
+original workspace. Captured HTML is held only for the initial submission.
+Update the server before releasing the extension version with this protocol.
 
 ### GET /api/v1/attempts
 

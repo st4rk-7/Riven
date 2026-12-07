@@ -223,10 +223,9 @@ function RivenApp() {
     setLoadKey((key) => key + 1);
   }
 
-  // The extension reads the offer's page; reload either way, since even a failed read is recorded.
   async function handleFetchOffer(url: string): Promise<string | null> {
-    const message = await fetchWithExtension(url);
-    setLoadKey((key) => key + 1);
+    const { message, refresh } = await fetchWithExtension(url);
+    if (refresh) setLoadKey((key) => key + 1);
     return message;
   }
 

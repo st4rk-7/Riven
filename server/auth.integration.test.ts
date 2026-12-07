@@ -635,6 +635,50 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect((await database.query("SELECT 1 FROM attempts WHERE client_attempt_id = $1", [clientAttemptId])).rowCount).toBe(2);
   });
 
+  test("a page still saving when the client reconciles can complete exactly once", async () => {
+    const [cookie, other] = [await login(), await login(b)];
+    const clientAttemptId = randomUUID();
+    const extensionHeaders = { origin: config.extensionOrigin, cookie, "x-riven-workspace": a.retailer };
+    const html = readFileSync(new URL("./sources/fixtures/amazon-uk-in-stock.html", import.meta.url), "utf8");
+    const submit = async () => app.inject({
+      method: "POST", url: "/api/v1/pages", headers: extensionHeaders, payload: { ...offer, html, clientAttemptId },
+    });
+    const reconcileUrl = `/api/v1/attempts/${clientAttemptId}`;
+    const countObservations = async () => Number((await database.query(
+      "SELECT count(*) FROM observations WHERE retailer_id = $1 AND source = 'Amazon UK' AND item_id = $2",
+      [a.retailer, offer.itemId],
+    )).rows[0].count);
+    const before = await countObservations();
+    const lock = await database.connect();
+    const saving = await (async () => {
+      try {
+        await lock.query("BEGIN");
+        await lock.query("LOCK TABLE observations IN SHARE MODE");
+        const inFlight = submit();
+        await expect.poll(async () => (await database.query(
+          "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'observations'::regclass AND mode = 'RowExclusiveLock' AND NOT granted) AS waiting",
+        )).rows[0].waiting, { timeout: 4000 }).toBe(true);
+        const lookup = await app.inject({ url: reconcileUrl, headers: extensionHeaders });
+        expect(lookup.statusCode).toBe(404);
+        expect(lookup.json().code).toBe("ATTEMPT_NOT_FOUND");
+        return { inFlight };
+      } finally {
+        await lock.query("ROLLBACK");
+        lock.release();
+      }
+    })();
+
+    expect((await saving.inFlight).statusCode).toBe(201);
+    const retry = await submit();
+    expect(retry.statusCode).toBe(409);
+    expect(retry.json().code).toBe("ATTEMPT_ALREADY_RECORDED");
+    expect((await app.inject({ url: reconcileUrl, headers: extensionHeaders })).json()).toEqual({ status: "ok" });
+    expect((await app.inject({ url: reconcileUrl, headers: headers(other) })).statusCode).toBe(404);
+    expect((await database.query("SELECT status FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
+      [a.retailer, clientAttemptId])).rows).toEqual([{ status: "ok" }]);
+    expect(await countObservations()).toBe(before + 1);
+  });
+
   test("rate-limits sign-ins even when a client spoofs forwarding headers", async () => {
     const responses = [];
     for (let i = 0; i < 6; i++) responses.push(await app.inject({ method: "POST", url: "/api/v1/auth/sign-in",
