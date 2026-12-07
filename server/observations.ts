@@ -4,13 +4,14 @@ import type { Pool } from "pg";
 import {
   AttemptReportSchema,
   CapturedPageSchema,
+  ClientAttemptIdSchema,
   type CollectedObservation,
   type ExtensionOffer,
   ExtensionOfferSchema,
 } from "../shared/collected-observation.js";
-import { offerUrl } from "../shared/offer-url.js";
+import { itemIdFromPageUrl, offerUrl, sourceOf } from "../shared/offer-url.js";
 import { recordAttempt, summarizeFreshness } from "./attempts.js";
-import { itemIdFromPageUrl, saveObservation, sourceOf } from "./save-observation.js";
+import { saveObservation } from "./save-observation.js";
 import { extractOffer, type MatchedRules } from "./sources/extract.js";
 import { siteForHost } from "./sources/sites.js";
 import { crawlRetailerProducts, defaultAmazonHost, sourceNameForHost } from "./crawler.js";
@@ -58,42 +59,72 @@ const OBSERVATIONS_WITH_CHECKS = `
   WHERE o.retailer_id = $1 ORDER BY o.observed_at DESC, o.id`;
 
 export function registerObservationRoutes(app: FastifyInstance, database: Pool) {
-  async function recordExtensionFailure(retailerId: string, pageUrl: unknown, status: "failed" | "blocked", reason: string) {
+  async function recordExtensionFailure(
+    retailerId: string, pageUrl: unknown, status: "failed" | "blocked", reason: string,
+    clientAttemptId?: string, attemptedAt?: string,
+  ) {
     const source = sourceOf(pageUrl);
-    if (!source) return null;
+    if (!source) return undefined;
+    const time = clientAttemptId && attemptedAt
+      ? new Date(Math.min(Date.parse(attemptedAt), Date.now())).toISOString()
+      : undefined;
     return recordAttempt(database, retailerId, {
       productId: null, itemId: itemIdFromPageUrl(pageUrl), source, status, reason,
-    });
+    }, time, clientAttemptId);
   }
+
+  const alreadyRecorded = { code: "ATTEMPT_ALREADY_RECORDED", message: "Riven already recorded this check." };
+  const unsupportedSource = { code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." };
+  const invalidAttemptId = { code: "INVALID_ATTEMPT_ID", message: "clientAttemptId must be a UUID." };
 
   app.post("/api/v1/observations", async (request, reply) => {
     const retailerId = request.identity!.retailer.id;
+    const body = request.body as { pageUrl?: unknown; clientAttemptId?: unknown } | null;
+    const attemptId = ClientAttemptIdSchema.safeParse(body?.clientAttemptId);
+    if (!attemptId.success) return reply.code(400).send(invalidAttemptId);
+
     const parsed = ExtensionOfferSchema.safeParse(request.body);
     if (!parsed.success) {
       const message = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300);
-      await recordExtensionFailure(retailerId, (request.body as { pageUrl?: unknown } | null)?.pageUrl, "failed", message);
+      await recordExtensionFailure(retailerId, body?.pageUrl, "failed", message, attemptId.data);
       return reply.code(400).send({ code: "INVALID_OFFER", message });
     }
-    if (!sourceOf(parsed.data.pageUrl)) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
+    const { pageUrl } = parsed.data;
+    const source = sourceOf(pageUrl);
+    if (!source) return reply.code(400).send(unsupportedSource);
+
+    const expectedItemId = itemIdFromPageUrl(pageUrl);
+    if (expectedItemId && expectedItemId !== parsed.data.itemId) {
+      const message = "The offer item ID did not match the listing URL.";
+      await recordExtensionFailure(retailerId, pageUrl, "failed", message, attemptId.data);
+      return reply.code(400).send({ code: "INVALID_OFFER", message });
     }
-    return reply.code(201).send(await saveExtensionOffer(retailerId, parsed.data, null));
+    const observation = await saveExtensionOffer(retailerId, source, parsed.data, null);
+    return observation ? reply.code(201).send(observation) : reply.code(409).send(alreadyRecorded);
   });
 
-  // Saves an offer from the extension with its ok attempt, in one transaction.
-  async function saveExtensionOffer(retailerId: string, { pageUrl, ...offer }: ExtensionOffer, rules: MatchedRules | null) {
+  // The observation and terminal attempt commit together.
+  async function saveExtensionOffer(
+    retailerId: string, source: string, { pageUrl, clientAttemptId, ...offer }: ExtensionOffer, rules: MatchedRules | null,
+  ) {
     const connection = await database.connect();
     try {
       await connection.query("BEGIN");
-      const observation = await saveObservation(connection, retailerId, offer, sourceOf(pageUrl)!, "extension", new Date(), rules);
-      await recordAttempt(connection, retailerId, {
+      const now = new Date();
+      const checkedAt = now.toISOString();
+      const observation = await saveObservation(connection, retailerId, offer, source, "extension", now, rules);
+      const attempt = await recordAttempt(connection, retailerId, {
         productId: observation.productId, itemId: observation.itemId, source: observation.source, status: "ok", reason: null,
-      }, observation.observedAt);
+      }, checkedAt, clientAttemptId);
+      if (!attempt) {
+        await connection.query("ROLLBACK");
+        return null;
+      }
       await connection.query(
         `UPDATE extension_listing_claims
             SET checked_at = GREATEST(checked_at, $3::timestamptz), reserved_until = NULL
           WHERE source = $1 AND item_id = $2 AND retailer_id = $4`,
-        [observation.source, observation.itemId, observation.observedAt, retailerId],
+        [observation.source, observation.itemId, checkedAt, retailerId],
       );
       await connection.query("COMMIT");
       return observation;
@@ -105,35 +136,49 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
     }
   }
 
-  // The extension sends the product part of a page; the server reads it with the site's rules and keeps only the offer.
+  // The extension sends the product part of a page; the server keeps the reading.
   app.post("/api/v1/pages", { bodyLimit: 3 * 1024 * 1024 }, async (request, reply) => {
     const retailerId = request.identity!.retailer.id;
+    const body = request.body as { pageUrl?: unknown; clientAttemptId?: unknown } | null;
+    const attemptId = ClientAttemptIdSchema.safeParse(body?.clientAttemptId);
+    if (!attemptId.success) return reply.code(400).send(invalidAttemptId);
+
     const parsed = CapturedPageSchema.safeParse(request.body);
     if (!parsed.success) {
       const message = "pageUrl and html are required.";
-      await recordExtensionFailure(retailerId, (request.body as { pageUrl?: unknown } | null)?.pageUrl, "failed", message);
+      await recordExtensionFailure(retailerId, body?.pageUrl, "failed", message, attemptId.data);
       return reply.code(400).send({ code: "INVALID_PAGE", message });
     }
-    const { pageUrl, html } = parsed.data;
+    const { pageUrl, html, clientAttemptId } = parsed.data;
     const source = sourceOf(pageUrl);
     const site = siteForHost(new URL(pageUrl).hostname);
-    if (!source || !site) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
+    if (!source || !site) return reply.code(400).send(unsupportedSource);
+
+    if (site.blocked.test(html)) {
+      const message = "The marketplace showed a challenge page.";
+      await recordExtensionFailure(retailerId, pageUrl, "blocked", message, clientAttemptId);
+      return reply.code(422).send({ code: "BLOCKED_PAGE", message });
     }
+
     let offer: ExtensionOffer;
     let rules: MatchedRules;
     try {
       const extracted = extractOffer(html, site, pageUrl);
       rules = extracted.rules;
-      const checked = ExtensionOfferSchema.safeParse({ pageUrl, ...extracted.offer });
+      const checked = ExtensionOfferSchema.safeParse({ pageUrl, clientAttemptId, ...extracted.offer });
       if (!checked.success) throw new Error(checked.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+      const expectedItemId = itemIdFromPageUrl(pageUrl);
+      if (expectedItemId && expectedItemId !== checked.data.itemId) {
+        throw new Error("The captured item ID did not match the listing URL.");
+      }
       offer = checked.data;
     } catch (error) {
       const reason = (error as Error).message.slice(0, 300);
-      await recordExtensionFailure(retailerId, pageUrl, "failed", reason);
+      await recordExtensionFailure(retailerId, pageUrl, "failed", reason, clientAttemptId);
       return reply.code(422).send({ code: "UNREADABLE_PAGE", message: reason });
     }
-    return reply.code(201).send(await saveExtensionOffer(retailerId, offer, rules));
+    const observation = await saveExtensionOffer(retailerId, source, offer, rules);
+    return observation ? reply.code(201).send(observation) : reply.code(409).send(alreadyRecorded);
   });
 
   app.get("/api/v1/listings/due", async (request) => {
@@ -216,12 +261,12 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
     if (!parsed.success) {
       return reply.code(400).send({ code: "INVALID_ATTEMPT", message: "pageUrl, status and reason are required." });
     }
-    const { pageUrl, status, reason } = parsed.data;
-    const attempt = await recordExtensionFailure(request.identity!.retailer.id, pageUrl, status, reason);
-    if (!attempt) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
-    }
-    return reply.code(201).send(attempt);
+    const { pageUrl, status, reason, clientAttemptId, attemptedAt } = parsed.data;
+    const attempt = await recordExtensionFailure(
+      request.identity!.retailer.id, pageUrl, status, reason, clientAttemptId, attemptedAt,
+    );
+    if (attempt === undefined) return reply.code(400).send(unsupportedSource);
+    return attempt ? reply.code(201).send(attempt) : reply.code(200).send({ duplicate: true });
   });
 
   app.get("/api/v1/attempts", async (request) => {

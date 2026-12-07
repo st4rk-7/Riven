@@ -453,6 +453,26 @@ is missing or belongs to another retailer.
 
 ## Attempts
 
+### Extension collection and retries
+
+`POST /api/v1/pages` accepts `pageUrl` and a captured product fragment as
+`html`. It returns the observation on success (201). For a supported source,
+unreadable pages and detected challenge pages record `failed` and `blocked`
+attempts respectively and return 422.
+
+`POST /api/v1/pages`, `POST /api/v1/observations` and `POST /api/v1/attempts`
+accept an optional `clientAttemptId` UUID. Extension clients can reuse the
+same UUID for the initial page submission and any fallback report. The first
+committed terminal attempt wins within the signed-in retailer. Replaying a
+report returns 200 with `{"duplicate":true}`. Submitting an observation for
+an already recorded action returns 409 `ATTEMPT_ALREADY_RECORDED` and rolls
+back the extra observation. Older extension versions can omit the UUID.
+
+Clients can confirm their workspace through `GET /api/v1/auth/me` before
+collecting. `X-Riven-Workspace` is an optional guard against a workspace
+change. A mismatch returns 409 `WORKSPACE_CHANGED` before the operation runs.
+The verified session always determines ownership.
+
 ### GET /api/v1/attempts
 
 Requires a valid session.
@@ -481,7 +501,8 @@ Field meanings:
 - itemId: verified marketplace listing ID, or null when it is unknown.
 - status: ok, blocked or failed.
 - reason: safe explanation, or null.
-- attemptedAt: server-generated ISO 8601 UTC timestamp.
+- attemptedAt: ISO 8601 UTC time of the attempt. A keyed delayed extension
+  report keeps its original time, capped at the server's current time.
 
 An attempt with productId: null still belongs to a retailer.
 A failed attempt must not erase a previous valid observation.
@@ -505,17 +526,19 @@ Request:
 
 Validation:
 - pageUrl must be a valid URL from a supported source.
-- Accepted hostnames are amazon.co.uk, amazon.com and amazon.sg, including
-  their www variants.
+- Accepted hosts include Amazon UK, US and SG and eBay UK and US.
 - status must be failed or blocked.
+- clientAttemptId and attemptedAt are optional. attemptedAt is used alongside
+  a UUID to preserve the original failure time when a report is delayed.
 - reason must contain 1–300 characters after trimming.
 - reason must not contain credentials or private page content.
 
 Success: 201.
 Returns one attempt object using the GET attempt shape.
 
-The backend generates its ID, source and timestamp, assigns retailer
-ownership from the session and sets productId to null.
+The backend generates the attempt ID and resolves the source and item ID
+from the page URL. It assigns retailer ownership from the session and sets
+productId to null.
 This endpoint does not create an observation.
 Clients cannot report status: ok through this endpoint.
 

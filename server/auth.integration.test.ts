@@ -359,10 +359,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     ];
     const report = async (status: "failed" | "blocked", at: string) => {
       const response = await app.inject({ method: "POST", url: "/api/v1/attempts", headers: headers(cookie),
-        payload: { pageUrl: `https://www.amazon.co.uk/dp/${itemId}`, status, reason: "Synthetic check" } });
+        payload: { pageUrl: `https://www.amazon.co.uk/dp/${itemId}`, status, reason: "Synthetic check",
+          clientAttemptId: randomUUID(), attemptedAt: at } });
       expect(response.statusCode).toBe(201);
-      expect(response.json()).toMatchObject({ productId: null, itemId, source: "Amazon UK", status });
-      await database.query("UPDATE attempts SET attempted_at = $1 WHERE id = $2", [at, response.json().id]);
+      expect(response.json()).toMatchObject({ productId: null, itemId, source: "Amazon UK", status, attemptedAt: at });
     };
     const read = async (session: string) => {
       const response = await app.inject({ url: "/api/v1/observations?includeFreshness=true", headers: headers(session) });
@@ -560,6 +560,74 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect((await del(`/api/v1/products/${product}`, cookie)).statusCode).toBe(204);
     expect(await remaining()).toEqual([]);
     expect((await database.query("SELECT 1 FROM products WHERE id = $1", [product])).rowCount).toBe(0);
+  });
+
+  test("settles a submitted page and its fallback once, including a lost success response", async () => {
+    const cookie = await login();
+    const html = readFileSync(new URL("./sources/fixtures/amazon-uk-in-stock.html", import.meta.url), "utf8");
+    const extensionHeaders = { origin: config.extensionOrigin, cookie, "x-riven-workspace": a.retailer };
+    const submit = (clientAttemptId: string, pageHtml = html, pageUrl = offer.pageUrl) =>
+      app.inject({ method: "POST", url: "/api/v1/pages", headers: extensionHeaders, payload: { pageUrl, html: pageHtml, clientAttemptId } });
+    const fallback = (clientAttemptId: string, pageUrl = offer.pageUrl) =>
+      app.inject({ method: "POST", url: "/api/v1/attempts", headers: extensionHeaders,
+        payload: { pageUrl, clientAttemptId, status: "failed", reason: "Could not confirm the page response" } });
+    const attemptRows = async (clientAttemptId: string) => (await database.query(
+      "SELECT status, item_id, source FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
+      [a.retailer, clientAttemptId],
+    )).rows;
+    const observations = async () => (await app.inject({ url: "/api/v1/observations", headers: headers(cookie) })).json<unknown[]>();
+
+    const initial = await observations();
+    const successId = randomUUID();
+    expect((await submit(successId)).statusCode).toBe(201);
+    expect((await fallback(successId)).json()).toEqual({ duplicate: true });
+    expect((await submit(successId)).json().code).toBe("ATTEMPT_ALREADY_RECORDED");
+    expect(await attemptRows(successId)).toEqual([{ status: "ok", item_id: offer.itemId, source: "Amazon UK" }]);
+    expect(await observations()).toHaveLength(initial.length + 1);
+
+    const unreadableId = randomUUID();
+    expect((await submit(unreadableId, "<p>Unreadable</p>")).json().code).toBe("UNREADABLE_PAGE");
+    expect((await fallback(unreadableId)).statusCode).toBe(200);
+    expect(await attemptRows(unreadableId)).toEqual([{ status: "failed", item_id: offer.itemId, source: "Amazon UK" }]);
+
+    const redirectedId = randomUUID();
+    const otherItemId = "B000000009";
+    expect((await submit(redirectedId, html, `https://www.amazon.co.uk/dp/${otherItemId}`)).json().code).toBe("UNREADABLE_PAGE");
+    expect(await attemptRows(redirectedId)).toEqual([{ status: "failed", item_id: otherItemId, source: "Amazon UK" }]);
+
+    const blockedId = randomUUID();
+    expect((await submit(blockedId, "<title>Robot Check</title>")).json().code).toBe("BLOCKED_PAGE");
+    expect(await attemptRows(blockedId)).toEqual([{ status: "blocked", item_id: offer.itemId, source: "Amazon UK" }]);
+
+    const missedId = randomUUID();
+    expect((await fallback(missedId)).statusCode).toBe(201);
+    expect((await submit(missedId)).json().code).toBe("ATTEMPT_ALREADY_RECORDED");
+    expect(await attemptRows(missedId)).toEqual([{ status: "failed", item_id: offer.itemId, source: "Amazon UK" }]);
+    expect(await observations()).toHaveLength(initial.length + 1);
+  });
+
+  test("records a missed page once, retains the eBay variant and scopes an attempt ID to its retailer", async () => {
+    const cookie = await login();
+    const other = await login(b);
+    const clientAttemptId = randomUUID();
+    const payload = { clientAttemptId, attemptedAt: "2026-01-01T09:00:00.000Z",
+      pageUrl: "https://www.ebay.co.uk/itm/389832446625?var=123456789012", status: "failed", reason: "Page request did not reach Riven" };
+    const report = (session: string, workspace: string) => app.inject({
+      method: "POST", url: "/api/v1/attempts", headers: { ...headers(session), "x-riven-workspace": workspace }, payload,
+    });
+    const responses = await Promise.all([report(cookie, a.retailer), report(cookie, a.retailer)]);
+    expect(responses.map((response) => response.statusCode).sort()).toEqual([200, 201]);
+    const [created] = responses.filter((response) => response.statusCode === 201);
+    expect(created.json()).toMatchObject({
+      attemptedAt: payload.attemptedAt, productId: null, itemId: "389832446625:123456789012", source: "eBay UK",
+    });
+    expect((await report(other, a.retailer)).json().code).toBe("WORKSPACE_CHANGED");
+    const independent = await report(other, b.retailer);
+    expect(independent.statusCode).toBe(201);
+    const otherAttempts = (await app.inject({ url: "/api/v1/attempts", headers: headers(other) })).json<Array<{ id: string }>>();
+    expect(otherAttempts.some((attempt) => attempt.id === created.json().id)).toBe(false);
+    expect(otherAttempts.some((attempt) => attempt.id === independent.json().id)).toBe(true);
+    expect((await database.query("SELECT 1 FROM attempts WHERE client_attempt_id = $1", [clientAttemptId])).rowCount).toBe(2);
   });
 
   test("rate-limits sign-ins even when a client spoofs forwarding headers", async () => {

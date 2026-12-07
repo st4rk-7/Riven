@@ -10,14 +10,17 @@ export async function recordAttempt(
   retailerId: string,
   attempt: Omit<CollectionAttempt, "id" | "attemptedAt">,
   attemptedAt = new Date().toISOString(),
-): Promise<CollectionAttempt> {
+  clientAttemptId?: string,
+): Promise<CollectionAttempt | null> {
   const result = { id: randomUUID(), attemptedAt, ...attempt, reason: attempt.reason?.slice(0, 300) ?? null };
-  await connection.query(
-    `INSERT INTO attempts (id, retailer_id, product_id, source, item_id, status, reason, attempted_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [result.id, retailerId, result.productId, result.source, result.itemId, result.status, result.reason, attemptedAt],
+  const { rowCount } = await connection.query(
+    `INSERT INTO attempts (id, retailer_id, product_id, source, item_id, status, reason, attempted_at, client_attempt_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (retailer_id, client_attempt_id) DO NOTHING`,
+    [result.id, retailerId, result.productId, result.source, result.itemId, result.status, result.reason,
+      attemptedAt, clientAttemptId ?? null],
   );
-  return result;
+  return rowCount ? result : null;
 }
 
 export function summarizeFreshness(

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import { offerUrl } from "../web/data.js";
-import { itemIdFromPageUrl } from "./save-observation.js";
+import { itemIdFromPageUrl, safeAttemptPageUrl } from "../shared/offer-url.js";
 
 test("opens the exact eBay item variant stored in an offer", () => {
   expect(offerUrl("eBay US", "389832446625:123456789012"))
@@ -22,4 +22,11 @@ test.each([
   ["https://example.test/dp/B000000001", null],
 ])("uses only an explicit supported listing ID in %s", (url, itemId) => {
   expect(itemIdFromPageUrl(url)).toBe(itemId);
+});
+
+test("keeps valid offer identity in queued failures and removes private URL parameters", () => {
+  expect(safeAttemptPageUrl("https://www.amazon.co.uk/s?k=private")).toBe("https://www.amazon.co.uk/");
+  expect(safeAttemptPageUrl("https://www.ebay.co.uk/itm/389832446625?var=private")).toBe("https://www.ebay.co.uk/");
+  expect(safeAttemptPageUrl("https://www.ebay.co.uk/itm/389832446625?var=123&tracking=private#secret"))
+    .toBe("https://www.ebay.co.uk/itm/389832446625?var=123");
 });

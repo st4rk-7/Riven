@@ -62,6 +62,10 @@ history, but none of those synthetic test records.
 - Migration 013 adds nullable `attempts.item_id` and indexes timed lookups by
   retailer, source and item ID. Attempts recorded before the migration keep
   a null item ID, since the stored fields cannot reliably identify a listing.
+- Migration 014 adds nullable `attempts.client_attempt_id` (UUID). A unique
+  constraint on `(retailer_id, client_attempt_id)` keeps one terminal result
+  per extension action, with null keys for crawler, discovery and older
+  extension attempts. See [the extension retry protocol](api.md#extension-collection-and-retries).
 - An observation or attempt may have product_id NULL. Its retailer_id remains
   required. This preserves ownership for unmatched and failed collection.
 - Composite foreign keys reject linking a retailer's observation or attempt to
@@ -86,6 +90,21 @@ this process using throwaway accounts, then removes them.
 Database constraints do not filter SELECT queries. Protected routes derive the
 retailer from the verified session and scope every read/write by that identity.
 An observation and its successful attempt use one database transaction.
+
+### RIV-44 integration
+
+RIV-39 reads observations, tracking and attempts within the retailer's
+workspace. Its legacy fallback uses the latest observation time to determine
+the stale deadline when there is no listing-level successful check. It leaves the
+last-success timestamp empty in that case.
+
+Under RIV-44, source and item ID identify the shared public reading. The
+shared reading will supply the price, currency, stock, condition, shipping,
+seller and most recent successful-check time used to calculate stale status.
+Keep attempts, failure reasons and streaks, tracked products, match decisions
+and alerts scoped to the retailer. A browser, authentication or network
+failure belongs to its own workspace. Existing scheduling and claim rules
+continue to govern which clients collect readings.
 
 ## Server and browser configuration
 
