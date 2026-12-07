@@ -90,7 +90,9 @@ async function fetchOffer(url: string, workspace?: string): Promise<FetchReply> 
 
 chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) => {
   if (message?.type !== "fetch-offer" || typeof message.url !== "string") return false;
-  void fetchOffer(message.url).then(sendResponse);
+  void fetchOffer(message.url).then(sendResponse, () => {
+    sendResponse({ ok: false, error: "Riven could not finish this check." });
+  }).catch(() => undefined);
   return true; // keeps the reply channel open for the async answer
 });
 

@@ -175,6 +175,30 @@ test("does not report a failed attempt while a timed-out page remains unconfirme
   expect(Object.keys(fixture.pending)).toHaveLength(0);
 });
 
+test("reports a permanent script-injection failure and closes the hidden tab", async () => {
+  const fixture = setup();
+  fixture.executeScript.mockRejectedValue(new Error("No permission for https://private.example/"));
+  await import("./background.js");
+  vi.useFakeTimers();
+  const result = fixture.backgroundFetch();
+  await vi.waitFor(() => expect(fixture.executeScript).toHaveBeenCalled());
+  await vi.advanceTimersByTimeAsync(31_000);
+
+  expect(await result).toMatchObject({ ok: false, error: expect.stringContaining("did not show a product") });
+  expect(fixture.calls.some(({ path }) => path === "/pages")).toBe(false);
+  expect(fixture.reports()).toHaveLength(1);
+  expect(fixture.reports()[0].body).toMatchObject({ pageUrl: amazonUrl, status: "failed" });
+  expect(fixture.reports()[0].body.reason).not.toContain("private.example");
+  expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(7);
+});
+
+test("closes the hidden tab after a successful background check", async () => {
+  const fixture = setup();
+  expect(await fixture.backgroundFetch()).toMatchObject({ ok: true, price: "19.00", currency: "GBP" });
+  expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(7);
+  expect(fixture.reports()).toHaveLength(0);
+});
+
 test("queues a known capture failure if reporting loses connectivity, then retries in its own workspace", async () => {
   const fixture = setup(ebayUrl);
   fixture.create.mockRejectedValueOnce(new Error("Could not open the tab"));
