@@ -483,13 +483,19 @@ completed result visible yet. The extension shows an unconfirmed result
 when it cannot determine the outcome. A check that reaches the server can
 still complete after the client times out.
 
-Before posting a page, the extension saves the attempt UUID and start time in
-`chrome.storage.local` under the authenticated workspace, marketplace and
-canonical listing ID. This lets the popup and background worker reuse the
-UUID for a retry, even after either has closed or restarted. Chrome retains
-the metadata until Riven confirms a terminal result or 24 hours have passed.
-Page submission requires a direct marketplace listing link. Captured HTML
-stays in memory and is captured again for each retry.
+Before capturing a page, the extension reserves an attempt UUID and start
+time in `chrome.storage.local` under the authenticated workspace,
+marketplace and canonical listing ID. Overlapping popup and background
+captures share that UUID. A capture that reaches submission after the
+attempt is confirmed reads its recorded result. A local capture failure
+can report a terminal result once all overlapping captures have failed
+and no page submission is pending or confirmed.
+
+After a popup or worker restart, retries reuse any unresolved submission
+ID. Confirmed metadata is removed when the overlapping actions finish.
+Idle unresolved metadata expires after 24 hours. Page submission requires
+a direct marketplace listing link. Captured HTML stays in memory and is
+captured again for each retry.
 
 Known capture failures can be queued through the existing startup and alarm
 handlers. The queue stores the UUID, canonical marketplace URL, status and
