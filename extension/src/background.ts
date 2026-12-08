@@ -1,10 +1,15 @@
 import type { Site } from "../../server/sources/sites.js";
 import { type Capture, capturePage } from "./capture.js";
-import { dueListings, recordAttempt, sendPage, siteForPage } from "./send.js";
+import {
+  CollectionError, collectionAction, collectionWorkspace, dueListings, flushPendingAttempts,
+  recordAttempt, reportFailedCheck, sendPage, siteForPage, type CollectionAction,
+} from "./send.js";
 
 // "Fetch" from the Riven website, and the background checks: open the page in a background tab, take only
 // its product part, send it to Riven, then close the tab. Only Riven's own pages can ask (externally_connectable).
-export type FetchReply = { ok: true; price: string | null; currency: string | null } | { ok: false; error: string };
+export type FetchReply =
+  | { ok: true; price: string | null; currency: string | null; alreadySaved?: true }
+  | { ok: false; error: string; unconfirmed?: true };
 
 const READ_TIMEOUT_MS = 30_000;
 const POLL_MS = 800;
@@ -33,7 +38,7 @@ async function captureWhenReady(tabId: number, site: Site): Promise<NonNullable<
     }
     await wait(POLL_MS);
   }
-  throw new Error(`The ${site.name} page did not show a product within 30 seconds.`);
+  throw new CollectionError(`The ${site.name} page did not show a product within 30 seconds.`);
 }
 
 async function isPaused(site: Site): Promise<boolean> {
@@ -47,30 +52,49 @@ async function pause(site: Site) {
   await chrome.storage.local.set({ pausedUntil: { ...(pausedUntil as Record<string, number>), [site.name]: Date.now() + PAUSE_AFTER_BLOCK_MS } });
 }
 
-async function fetchOffer(url: string): Promise<FetchReply> {
+async function fetchOffer(url: string, workspace?: string): Promise<FetchReply> {
   const site = siteForPage(url);
   if (!site) return { ok: false, error: "Riven can't read pages from this site yet." };
-  const tab = await chrome.tabs.create({ url, active: false });
+  let tabId: number | undefined;
+  let action: CollectionAction | undefined;
   try {
-    const page = await captureWhenReady(tab.id!, site);
+    action = await collectionAction(workspace ?? await collectionWorkspace(), url);
+    ({ id: tabId } = await chrome.tabs.create({ url, active: false }));
+    if (tabId === undefined) throw new CollectionError("Could not open a tab for the listing.");
+    const page = await captureWhenReady(tabId, site);
     if ("blocked" in page) {
-      await pause(site);
-      await recordAttempt(url, "blocked", `${site.name} showed a challenge page`);
-      return { ok: false, error: `${site.name} showed a challenge page; checks on it are paused for 6 hours.` };
+      const reason = `${site.name} showed a challenge page.`;
+      const [paused, report] = await Promise.all([
+        pause(site).then(() => true, () => false),
+        recordAttempt(action, "blocked", reason),
+      ]);
+      const details = paused ? `${reason} Checks on it are paused for 6 hours.` : reason;
+      return { ok: false, error: report ? `${details} ${report}` : details };
     }
-    // Riven records a failed attempt itself when it cannot read what was sent.
-    const offer = await sendPage(url, page.html);
-    return { ok: true, price: offer.price, currency: offer.currency };
+    const offer = await sendPage(action, page.html);
+    return offer
+      ? { ok: true, price: offer.price, currency: offer.currency }
+      : { ok: true, price: null, currency: null, alreadySaved: true };
   } catch (error) {
-    return { ok: false, error: (error as Error).message };
+    if (error instanceof CollectionError && error.outcome === "blocked") {
+      await pause(site).catch(() => undefined);
+    }
+    const message = action ? await reportFailedCheck(action, error)
+      : error instanceof CollectionError ? error.message : "Riven could not start the check.";
+    return error instanceof CollectionError && error.outcome === "unknown"
+      ? { ok: false, error: message, unconfirmed: true }
+      : { ok: false, error: message };
   } finally {
-    await chrome.tabs.remove(tab.id!).catch(() => undefined);
+    await action?.reservation?.close().catch(() => undefined);
+    if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => undefined);
   }
 }
 
 chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) => {
   if (message?.type !== "fetch-offer" || typeof message.url !== "string") return false;
-  void fetchOffer(message.url).then(sendResponse);
+  void fetchOffer(message.url).then(sendResponse, () => {
+    sendResponse({ ok: false, error: "Riven could not finish this check." });
+  }).catch(() => undefined);
   return true; // keeps the reply channel open for the async answer
 });
 
@@ -79,18 +103,26 @@ chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) =>
 let checking = false;
 
 async function checkDueListings() {
-  const { backgroundChecks = true } = await chrome.storage.local.get("backgroundChecks");
-  if (!backgroundChecks || checking) return;
+  if (checking) return;
   checking = true;
   try {
+    const { backgroundChecks = true } = await chrome.storage.local.get("backgroundChecks");
+    if (!backgroundChecks) {
+      await flushPendingAttempts();
+      return;
+    }
+    const workspace = await collectionWorkspace();
+    void flushPendingAttempts(workspace).catch(() => undefined);
     let checked = 0;
-    for (const url of (await dueListings()) ?? []) {
+    for (const url of await dueListings(workspace)) {
       const site = siteForPage(url);
       if (!site || (await isPaused(site))) continue;
-      await fetchOffer(url);
+      await fetchOffer(url, workspace);
       if (++checked >= MAX_CHECKS_PER_RUN) break;
       await wait(GAP_MS);
     }
+  } catch {
+    // The next alarm can retry reports when the original workspace is reachable.
   } finally {
     checking = false;
   }
@@ -104,7 +136,10 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   scheduleChecks();
   if (reason === "install") void chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") });
 });
-chrome.runtime.onStartup.addListener(scheduleChecks);
+chrome.runtime.onStartup.addListener(() => {
+  scheduleChecks();
+  void flushPendingAttempts().catch(() => undefined);
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "due-checks") void checkDueListings();
 });

@@ -419,6 +419,23 @@ Success: 200.
 
 Returns [] when the retailer has no observations.
 
+Pass `?includeFreshness=true` to include a `freshness` object on each observation.
+It describes the current state of the listing within the signed-in retailer's
+workspace, so historical observations for the same listing share this summary.
+
+- `lastCheckedAt` is the latest attempt time, or null if no per-listing attempt is known.
+- `lastSuccessfulAt` is the latest successful attempt time, or null if none is known.
+- `consecutiveFailures` counts failed and blocked attempts since the latest success.
+- `checkStatus` is `unknown` when no listing-level check is known, `healthy`
+  after a successful check, `retrying` after one consecutive failure, or
+  `failing` after two or more. Both failed and blocked attempts count. A
+  successful check resets the streak, including when the reading is unchanged.
+- `staleAt` is the UTC timestamp 12 hours after the last successful check. For
+  older listings without a recorded per-listing success, it uses their latest
+  observation time. That fallback leaves `lastSuccessfulAt` null. The deadline
+  is null if neither time is known.
+- `isStale` is true when the server response is generated at or after `staleAt`.
+
 Field meanings:
 - productId: linked retailer product ID, or null when unmatched.
 - price: decimal string with two decimal places, or null.
@@ -540,9 +557,12 @@ a failed attempt and returns 422, without a new observation:
 { "code": "UNREADABLE_PAGE", "message": "Not an Amazon product page: no product title found." }
 ```
 
-Other errors: 400 INVALID_PAGE for missing or invalid URL/HTML, 400
-UNSUPPORTED_SOURCE for an unsupported host, and 401 UNAUTHENTICATED for a
-missing or expired session.
+A detected marketplace challenge records a blocked attempt and returns
+422 BLOCKED_PAGE without a new observation. Other errors include 400
+INVALID_PAGE for missing or invalid URL/HTML, 400 UNSUPPORTED_SOURCE for
+an unsupported host, and 401 UNAUTHENTICATED for a missing or expired
+session. See [Extension collection and retries](#extension-collection-and-retries)
+for the optional attempt UUID and retry responses.
 
 ### PATCH /api/v1/observations/:id
 
@@ -597,10 +617,55 @@ returns 404, for example:
 
 ## Attempts
 
+### Extension collection and retries
+
+`POST /api/v1/pages`, `POST /api/v1/observations` and `POST /api/v1/attempts`
+accept an optional `clientAttemptId` UUID. The current extension reuses the
+same UUID for the initial page submission and any fallback report. The first
+committed terminal attempt wins within the signed-in retailer. Replaying a
+report returns 200 with `{"duplicate":true}`. Submitting an observation for
+an already recorded action returns 409 `ATTEMPT_ALREADY_RECORDED` and rolls
+back the extra observation. Older extension versions can omit the UUID.
+
+The extension confirms its workspace through `GET /api/v1/auth/me` before
+collecting. `X-Riven-Workspace` is an optional guard against a workspace
+change. A mismatch returns 409 `WORKSPACE_CHANGED` before the operation runs.
+The verified session always determines ownership.
+
+After a missing or ambiguous page response, or an already-recorded reply,
+the extension checks `GET /api/v1/attempts/:clientAttemptId` with the same UUID
+and workspace. The endpoint returns 200 with `{"status":"ok"}`, `failed` or
+`blocked` for a terminal attempt in that retailer. A 404 means there is no
+completed result visible yet. The extension shows an unconfirmed result
+when it cannot determine the outcome. A check that reaches the server can
+still complete after the client times out.
+
+Before capturing a page, the extension reserves an attempt UUID and start
+time in `chrome.storage.local` under the authenticated workspace,
+marketplace and canonical listing ID. Overlapping popup and background
+captures share that UUID. A capture that reaches submission after the
+attempt is confirmed reads its recorded result. A local capture failure
+can report a terminal result once all overlapping captures have failed
+and no page submission is pending or confirmed.
+
+After a popup or worker restart, retries reuse any unresolved submission
+ID. Confirmed metadata is removed when the overlapping actions finish.
+Idle unresolved metadata expires after 24 hours. Page submission requires
+a direct marketplace listing link. Captured HTML stays in memory and is
+captured again for each retry.
+
+Known capture failures can be queued through the existing startup and alarm
+handlers. The queue stores the UUID, canonical marketplace URL, status and
+safe reason, with workspace and attempt time in the local queue key. Up to
+50 reports are retained for less than 24 hours and retried only in their
+original workspace.
+Update the server before releasing the extension version with this protocol.
+
 ### GET /api/v1/attempts
 
 Requires a valid session.
-Returns only the signed-in retailer's attempts, newest first.
+Returns only the signed-in retailer's attempts, newest first. Checks with the
+same event time are ordered newest-recorded first.
 
 Success: 200.
 
@@ -609,6 +674,7 @@ Success: 200.
   {
     "id": "attempt-1",
     "productId": null,
+    "itemId": "B000000001",
     "source": "Amazon UK",
     "status": "failed",
     "reason": "Could not read an offer from the page.",
@@ -621,9 +687,12 @@ Returns [] when the retailer has no attempts.
 
 Field meanings:
 - productId: linked retailer product ID, or null.
+- itemId: verified marketplace listing ID, or null when it is unknown.
 - status: ok, blocked or failed.
 - reason: safe explanation, or null.
-- attemptedAt: server-generated ISO 8601 UTC timestamp.
+- attemptedAt: ISO 8601 UTC time of the attempt. A valid delayed report
+  keeps its original time, with minor future clock skew normalized to the
+  server's current time.
 
 An attempt with productId: null still belongs to a retailer.
 A failed attempt must not erase a previous valid observation.
@@ -647,17 +716,22 @@ Request:
 
 Validation:
 - pageUrl must be a valid URL from a supported source.
-- Accepted hostnames are amazon.co.uk, amazon.com and amazon.sg, including
-  their www variants.
+- Accepted hosts include Amazon UK, US and SG and eBay UK and US.
 - status must be failed or blocked.
+- clientAttemptId and attemptedAt are optional. When supplied, attemptedAt
+  must be an ISO 8601 UTC timestamp paired with a UUID. The report must be
+  less than 24 hours old. Up to five minutes of future clock skew is
+  normalized to the current server time. A timestamp outside this window
+  returns 400 INVALID_ATTEMPT_TIME without adding an attempt.
 - reason must contain 1–300 characters after trimming.
 - reason must not contain credentials or private page content.
 
 Success: 201.
 Returns one attempt object using the GET attempt shape.
 
-The backend generates its ID, source and timestamp, assigns retailer
-ownership from the session and sets productId to null.
+The backend generates the attempt ID and resolves the source and item ID
+from the page URL. It assigns retailer ownership from the session and sets
+productId to null.
 This endpoint does not create an observation.
 Clients cannot report status: ok through this endpoint.
 

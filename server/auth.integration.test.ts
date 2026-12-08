@@ -4,6 +4,7 @@ import { hashPassword } from "better-auth/crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { buildApp } from "./app.js";
+import { recordAttempt } from "./attempts.js";
 import { deliverQueuedRegistrationEmail, registrationSecretCodec, type RegistrationEmail } from "./registration-mail.js";
 // @ts-expect-error The standalone migration runner is JavaScript.
 import { migrate } from "../scripts/migrate.mjs";
@@ -341,6 +342,86 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     const otherList = (await app.inject({ url: "/api/v1/observations", headers: headers(other) })).json();
     expect(otherList.map((o: { id: string }) => o.id)).toEqual([unlinked.json().id]);
   });
+  test("reports check freshness per retailer, marketplace and item without modifying price history", async () => {
+    const cookie = await login();
+    const otherCookie = await login(b);
+    const itemId = "B0RIV39XXX";
+    const secondItemId = "B0RIV39YYY";
+    const now = Date.now();
+    const hoursAgo = (hours: number) => new Date(now - hours * 60 * 60 * 1000).toISOString();
+    const observedAt = hoursAgo(16);
+    const firstFailureAt = hoursAgo(15);
+    const secondFailureAt = hoursAgo(14);
+    const thirdFailureAt = hoursAgo(13);
+    const reads = [
+      [a.retailer, a.product, "Amazon UK", itemId],
+      [a.retailer, a.product, "Amazon UK", secondItemId],
+      [a.retailer, a.product, "Amazon US", itemId],
+      [b.retailer, b.product, "Amazon UK", itemId],
+    ];
+    const report = async (status: "failed" | "blocked", at: string) => {
+      const response = await app.inject({ method: "POST", url: "/api/v1/attempts", headers: headers(cookie),
+        payload: { pageUrl: `https://www.amazon.co.uk/dp/${itemId}`, status, reason: "Synthetic check",
+          clientAttemptId: randomUUID(), attemptedAt: at } });
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({ productId: null, itemId, source: "Amazon UK", status, attemptedAt: at });
+    };
+    const read = async (session: string) => {
+      const response = await app.inject({ url: "/api/v1/observations?includeFreshness=true", headers: headers(session) });
+      expect(response.statusCode).toBe(200);
+      return response.json<Array<{ source: string; itemId: string; observedAt: string; price: string }>>()
+        .filter((row) => row.itemId === itemId || row.itemId === secondItemId);
+    };
+    const primary = async () => (await read(cookie)).find((row) => row.itemId === itemId && row.source === "Amazon UK");
+    try {
+      for (const reading of reads) {
+        await database.query(`INSERT INTO observations
+          (retailer_id, product_id, source, item_id, product_name, price, currency, availability, observed_at, collected_via)
+          VALUES ($1, $2, $3, $4, 'Synthetic mouse', '20.00', 'GBP', 'unknown', $5, 'extension')`, [...reading, observedAt]);
+      }
+      const attempt = { productId: a.product, source: "Amazon UK", itemId, status: "ok", reason: null } as const;
+      await recordAttempt(database, a.retailer, attempt, observedAt);
+      await report("failed", firstFailureAt);
+      expect(await primary()).toMatchObject({
+        price: "20.00", observedAt, freshness: { lastCheckedAt: firstFailureAt, lastSuccessfulAt: observedAt,
+          checkStatus: "retrying", consecutiveFailures: 1, isStale: true },
+      });
+      await report("blocked", secondFailureAt);
+      expect(await primary()).toMatchObject({
+        freshness: { lastCheckedAt: secondFailureAt, lastSuccessfulAt: observedAt, checkStatus: "failing", consecutiveFailures: 2 },
+      });
+      await report("failed", thirdFailureAt);
+      const unaffected = { freshness: { lastCheckedAt: null, lastSuccessfulAt: null, consecutiveFailures: 0, checkStatus: "unknown" } };
+      expect(await read(cookie)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ itemId, source: "Amazon UK",
+          freshness: expect.objectContaining({ consecutiveFailures: 3, checkStatus: "failing" }) }),
+        expect.objectContaining({ itemId: secondItemId, source: "Amazon UK",
+          freshness: expect.objectContaining(unaffected.freshness) }),
+        expect.objectContaining({ itemId, source: "Amazon US", freshness: expect.objectContaining(unaffected.freshness) }),
+      ]));
+      expect(await read(otherCookie)).toEqual([
+        expect.objectContaining({ itemId, source: "Amazon UK", freshness: expect.objectContaining(unaffected.freshness) }),
+      ]);
+
+      // Simulate RIV-40 keeping the original observation after an unchanged successful check.
+      const recentSuccess = new Date(Date.now() - 1000).toISOString();
+      await recordAttempt(database, a.retailer, attempt, recentSuccess);
+      expect(await primary()).toMatchObject({ price: "20.00", observedAt,
+        freshness: { lastCheckedAt: recentSuccess, lastSuccessfulAt: recentSuccess, checkStatus: "healthy",
+          consecutiveFailures: 0, isStale: false } });
+      expect(await read(cookie)).toHaveLength(3);
+      const blockedAt = new Date().toISOString();
+      await report("blocked", blockedAt);
+      expect(await primary()).toMatchObject({
+        freshness: { lastSuccessfulAt: recentSuccess, lastCheckedAt: blockedAt, checkStatus: "retrying", consecutiveFailures: 1 },
+      });
+    } finally {
+      const keys = [[a.retailer, b.retailer], [itemId, secondItemId]];
+      await database.query("DELETE FROM attempts WHERE retailer_id = ANY($1::text[]) AND item_id = ANY($2::text[])", keys);
+      await database.query("DELETE FROM observations WHERE retailer_id = ANY($1::text[]) AND item_id = ANY($2::text[])", keys);
+    }
+  });
+
   test("accepts unknown prices, rejects missing currency and preserves observations after failed attempts", async () => {
     const cookie = await login();
     expect((await app.inject({ method: "POST", url: "/api/v1/observations", headers: headers(cookie),
@@ -383,7 +464,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       payload: { pageUrl: offer.pageUrl, html: "<html><body>Nothing here</body></html>" } });
     expect(unreadable.statusCode).toBe(422);
     const attempts = (await app.inject({ url: "/api/v1/attempts", headers: headers(cookie) })).json();
-    expect(attempts[0]).toMatchObject({ status: "failed", reason: expect.stringContaining("no product title") });
+    expect(attempts[0]).toMatchObject({ itemId: offer.itemId, status: "failed", reason: expect.stringContaining("no product title") });
     const other = await app.inject({ method: "POST", url: "/api/v1/pages", headers: headers(cookie),
       payload: { pageUrl: "https://example.com/item", html } });
     expect(other.json().code).toBe("UNSUPPORTED_SOURCE");
@@ -486,6 +567,194 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect((await del(`/api/v1/products/${product}`, cookie)).statusCode).toBe(204);
     expect(await remaining()).toEqual([]);
     expect((await database.query("SELECT 1 FROM products WHERE id = $1", [product])).rowCount).toBe(0);
+  });
+
+  test("settles a submitted page and its fallback once, including a lost success response", async () => {
+    const cookie = await login();
+    const html = readFileSync(new URL("./sources/fixtures/amazon-uk-in-stock.html", import.meta.url), "utf8");
+    const extensionHeaders = { origin: config.extensionOrigin, cookie, "x-riven-workspace": a.retailer };
+    const submit = (clientAttemptId: string, pageHtml = html, pageUrl = offer.pageUrl) =>
+      app.inject({ method: "POST", url: "/api/v1/pages", headers: extensionHeaders, payload: { pageUrl, html: pageHtml, clientAttemptId } });
+    const fallback = (clientAttemptId: string, pageUrl = offer.pageUrl) =>
+      app.inject({ method: "POST", url: "/api/v1/attempts", headers: extensionHeaders,
+        payload: { pageUrl, clientAttemptId, status: "failed", reason: "Could not confirm the page response" } });
+    const attemptRows = async (clientAttemptId: string) => (await database.query(
+      "SELECT status, item_id, source FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
+      [a.retailer, clientAttemptId],
+    )).rows;
+    const observations = async () => (await app.inject({ url: "/api/v1/observations", headers: headers(cookie) })).json<unknown[]>();
+
+    const initial = await observations();
+    const successId = randomUUID();
+    expect((await submit(successId)).statusCode).toBe(201);
+    expect((await fallback(successId)).json()).toEqual({ duplicate: true });
+    expect((await submit(successId)).json().code).toBe("ATTEMPT_ALREADY_RECORDED");
+    expect(await attemptRows(successId)).toEqual([{ status: "ok", item_id: offer.itemId, source: "Amazon UK" }]);
+    expect(await observations()).toHaveLength(initial.length + 1);
+
+    const unreadableId = randomUUID();
+    expect((await submit(unreadableId, "<p>Unreadable</p>")).json().code).toBe("UNREADABLE_PAGE");
+    expect((await fallback(unreadableId)).statusCode).toBe(200);
+    expect(await attemptRows(unreadableId)).toEqual([{ status: "failed", item_id: offer.itemId, source: "Amazon UK" }]);
+
+    const redirectedId = randomUUID();
+    const otherItemId = "B000000009";
+    expect((await submit(redirectedId, html, `https://www.amazon.co.uk/dp/${otherItemId}`)).json().code).toBe("UNREADABLE_PAGE");
+    expect(await attemptRows(redirectedId)).toEqual([{ status: "failed", item_id: otherItemId, source: "Amazon UK" }]);
+
+    const blockedId = randomUUID();
+    expect((await submit(blockedId, "<title>Robot Check</title>")).json().code).toBe("BLOCKED_PAGE");
+    expect(await attemptRows(blockedId)).toEqual([{ status: "blocked", item_id: offer.itemId, source: "Amazon UK" }]);
+
+    const missedId = randomUUID();
+    expect((await fallback(missedId)).statusCode).toBe(201);
+    expect((await submit(missedId)).json().code).toBe("ATTEMPT_ALREADY_RECORDED");
+    expect(await attemptRows(missedId)).toEqual([{ status: "failed", item_id: offer.itemId, source: "Amazon UK" }]);
+    expect(await observations()).toHaveLength(initial.length + 1);
+  });
+
+  test("records a missed page once, retains the eBay variant and scopes an attempt ID to its retailer", async () => {
+    const cookie = await login();
+    const other = await login(b);
+    const clientAttemptId = randomUUID();
+    const payload = { clientAttemptId, attemptedAt: new Date(Date.now() - 60_000).toISOString(),
+      pageUrl: "https://www.ebay.co.uk/itm/389832446625?var=123456789012", status: "failed", reason: "Page request did not reach Riven" };
+    const report = (session: string, workspace: string) => app.inject({
+      method: "POST", url: "/api/v1/attempts", headers: { ...headers(session), "x-riven-workspace": workspace }, payload,
+    });
+    const responses = await Promise.all([report(cookie, a.retailer), report(cookie, a.retailer)]);
+    expect(responses.map((response) => response.statusCode).sort()).toEqual([200, 201]);
+    const [created] = responses.filter((response) => response.statusCode === 201);
+    expect(created.json()).toMatchObject({
+      attemptedAt: payload.attemptedAt, productId: null, itemId: "389832446625:123456789012", source: "eBay UK",
+    });
+    expect((await report(other, a.retailer)).json().code).toBe("WORKSPACE_CHANGED");
+    const independent = await report(other, b.retailer);
+    expect(independent.statusCode).toBe(201);
+    const otherAttempts = (await app.inject({ url: "/api/v1/attempts", headers: headers(other) })).json<Array<{ id: string }>>();
+    expect(otherAttempts.some((attempt) => attempt.id === created.json().id)).toBe(false);
+    expect(otherAttempts.some((attempt) => attempt.id === independent.json().id)).toBe(true);
+    expect((await database.query("SELECT 1 FROM attempts WHERE client_attempt_id = $1", [clientAttemptId])).rowCount).toBe(2);
+  });
+
+  test("overlapping page submissions after an unconfirmed lookup record one observation and attempt", async () => {
+    const [cookie, other] = [await login(), await login(b)];
+    const clientAttemptId = randomUUID();
+    const extensionHeaders = { origin: config.extensionOrigin, cookie, "x-riven-workspace": a.retailer };
+    const html = readFileSync(new URL("./sources/fixtures/amazon-uk-in-stock.html", import.meta.url), "utf8");
+    const submit = async () => app.inject({
+      method: "POST", url: "/api/v1/pages", headers: extensionHeaders, payload: { ...offer, html, clientAttemptId },
+    });
+    const reconcileUrl = `/api/v1/attempts/${clientAttemptId}`;
+    const countObservations = async () => Number((await database.query(
+      "SELECT count(*) FROM observations WHERE retailer_id = $1 AND source = 'Amazon UK' AND item_id = $2",
+      [a.retailer, offer.itemId],
+    )).rows[0].count);
+    const before = await countObservations();
+    const lock = await database.connect();
+    const waitingToSave = async () => (await database.query(
+      "SELECT count(*)::int AS waiting FROM pg_locks WHERE relation = 'observations'::regclass AND mode = 'RowExclusiveLock' AND NOT granted",
+    )).rows[0].waiting;
+    const saving = await (async () => {
+      try {
+        await lock.query("BEGIN");
+        await lock.query("LOCK TABLE observations IN SHARE MODE");
+        const inFlight = submit();
+        await expect.poll(waitingToSave, { timeout: 4000 }).toBe(1);
+        const lookup = await app.inject({ url: reconcileUrl, headers: extensionHeaders });
+        expect(lookup.statusCode).toBe(404);
+        expect(lookup.json().code).toBe("ATTEMPT_NOT_FOUND");
+        const retryInFlight = submit();
+        await expect.poll(waitingToSave, { timeout: 4000 }).toBe(2);
+        return [inFlight, retryInFlight];
+      } finally {
+        await lock.query("ROLLBACK");
+        lock.release();
+      }
+    })();
+
+    const outcomes = await Promise.all(saving);
+    expect(outcomes.map(({ statusCode }) => statusCode).sort()).toEqual([201, 409]);
+    expect(outcomes.find(({ statusCode }) => statusCode === 409)?.json().code).toBe("ATTEMPT_ALREADY_RECORDED");
+    expect((await app.inject({ url: reconcileUrl, headers: extensionHeaders })).json()).toEqual({ status: "ok" });
+    expect((await app.inject({ url: reconcileUrl, headers: headers(other) })).statusCode).toBe(404);
+    expect((await database.query("SELECT status FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
+      [a.retailer, clientAttemptId])).rows).toEqual([{ status: "ok" }]);
+    expect(await countObservations()).toBe(before + 1);
+  });
+
+  test("validates the delayed reporting window before recording an attempt", async () => {
+    const cookie = await login();
+    const now = Date.now();
+    const postAt = (clientAttemptId: string, attemptedAt: string) => app.inject({
+      method: "POST", url: "/api/v1/attempts", headers: headers(cookie),
+      payload: { pageUrl: offer.pageUrl, status: "failed", reason: "Test timestamp", attemptedAt, clientAttemptId },
+    });
+
+    for (const at of [now, now - 2 * 60 * 60 * 1000, now - (24 * 60 - 1) * 60 * 1000]) {
+      const attemptedAt = new Date(at).toISOString();
+      const valid = await postAt(randomUUID(), attemptedAt);
+      expect(valid.statusCode).toBe(201);
+      expect(valid.json().attemptedAt).toBe(attemptedAt);
+    }
+    const start = Date.now();
+    const skewed = await postAt(randomUUID(), new Date(start + 2 * 60 * 1000).toISOString());
+    expect(skewed.statusCode).toBe(201);
+    expect(Date.parse(skewed.json().attemptedAt)).toBeGreaterThanOrEqual(start);
+    expect(Date.parse(skewed.json().attemptedAt)).toBeLessThanOrEqual(Date.now());
+
+    const rejected = [];
+    for (const attemptedAt of [
+      new Date(now - 24 * 60 * 60 * 1000 - 1).toISOString(),
+      new Date(now + 10 * 60 * 1000).toISOString(),
+      "not a timestamp",
+    ]) {
+      const id = randomUUID();
+      rejected.push(id);
+      const invalid = await postAt(id, attemptedAt);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json().code).toBe("INVALID_ATTEMPT_TIME");
+    }
+    expect((await database.query("SELECT 1 FROM attempts WHERE client_attempt_id = ANY($1::uuid[])", [rejected])).rowCount).toBe(0);
+  });
+
+  test("orders equal-time checks by recording sequence and delayed reports by event time", async () => {
+    const cookie = await login();
+    const itemId = "B0RIV39TIE";
+    const source = "Amazon UK";
+    const attemptedAt = new Date(Date.now() - 60_000).toISOString();
+    await database.query(`INSERT INTO observations
+      (retailer_id, product_id, source, item_id, product_name, price, currency, availability, observed_at, collected_via)
+      VALUES ($1, $2, $3, $4, 'Check ordering fixture', '10.00', 'GBP', 'unknown', $5, 'extension')`,
+    [a.retailer, a.product, source, itemId, attemptedAt]);
+
+    const insert = (id: string, status: string) => database.query(`INSERT INTO attempts
+      (id, retailer_id, product_id, source, item_id, status, attempted_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [id, a.retailer, a.product, source, itemId, status, attemptedAt]);
+    const read = async (resource: string) => (await app.inject({ url: resource, headers: headers(cookie) }))
+      .json<Array<{ id: string; itemId: string; freshness?: unknown }>>().filter((row) => row.itemId === itemId);
+    const freshness = async () => (await read("/api/v1/observations?includeFreshness=true"))[0].freshness;
+    const nonce = randomUUID();
+    const ids = [`f-${nonce}`, `e-${nonce}`, `d-${nonce}`, `a-${nonce}`];
+    await insert(ids[0], "ok");
+    await insert(ids[1], "failed");
+    await insert(ids[2], "blocked");
+
+    expect(await freshness()).toMatchObject({ lastCheckedAt: attemptedAt, lastSuccessfulAt: attemptedAt,
+      consecutiveFailures: 2, checkStatus: "failing" });
+    expect((await read("/api/v1/attempts")).map(({ id }) => id)).toEqual([ids[2], ids[1], ids[0]]);
+
+    await insert(ids[3], "ok");
+    const delayed = await app.inject({
+      method: "POST", url: "/api/v1/attempts", headers: headers(cookie), payload: {
+        pageUrl: `https://www.amazon.co.uk/dp/${itemId}`, status: "failed", reason: "Delayed report",
+        clientAttemptId: randomUUID(), attemptedAt: new Date(Date.parse(attemptedAt) - 1).toISOString(),
+      },
+    });
+    expect(delayed.statusCode).toBe(201);
+    expect(await freshness()).toMatchObject({ lastCheckedAt: attemptedAt, lastSuccessfulAt: attemptedAt,
+      consecutiveFailures: 0, checkStatus: "healthy" });
+    expect((await read("/api/v1/attempts")).map(({ id }) => id)).toEqual([...ids].reverse().concat(delayed.json().id));
   });
 
   test("rate-limits sign-ins even when a client spoofs forwarding headers", async () => {

@@ -56,7 +56,7 @@ export function buildApp(
   if (database && authentication) {
     const services = createAuth(database, authentication);
     app.register(cors, { origin: services.origins, credentials: true,
-      methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"], allowedHeaders: ["Content-Type", "X-Riven-Client"] });
+      methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"], allowedHeaders: ["Content-Type", "X-Riven-Client", "X-Riven-Workspace"] });
     app.addHook("onRequest", async (request, reply) => {
       if (!request.url.startsWith("/api/v1/")) return;
       const origin = request.headers.origin;
@@ -72,6 +72,10 @@ export function buildApp(
       secured.addHook("preHandler", async (request, reply) => {
         request.identity = await services.identityOf(request);
         if (!request.identity) return reply.code(401).send({ code: "UNAUTHENTICATED", message: "Please sign in." });
+        const workspace = request.headers["x-riven-workspace"];
+        if (workspace !== undefined && workspace !== request.identity.retailer.id) {
+          return reply.code(409).send({ code: "WORKSPACE_CHANGED", message: "The signed-in workspace has changed." });
+        }
       });
       registerProductRoutes(secured, database);
       registerObservationRoutes(secured, database);

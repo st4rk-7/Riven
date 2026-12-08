@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import * as cheerio from "cheerio";
 import type { Pool } from "pg";
 import { defaultAmazonHost, sourceNameForHost } from "./crawler.js";
+import { recordAttempt } from "./attempts.js";
+import { isCaptchaPage } from "./sources/amazon-collector.js";
 import { matchOffer } from "./matching.js";
 import { parsePrice } from "./sources/amazon.js";
 
@@ -21,7 +23,10 @@ export type SearchCandidate = {
 export async function searchAmazonCandidates(
   query: string,
   host: string = defaultAmazonHost(),
-): Promise<SearchCandidate[]> {
+): Promise<
+  { status: "ok"; candidates: SearchCandidate[] }
+  | { status: "failed" | "blocked"; reason: string }
+> {
   const url = `https://${host}/s?k=${encodeURIComponent(query)}`;
   const response = await fetch(url, {
     headers: {
@@ -31,8 +36,12 @@ export async function searchAmazonCandidates(
     },
   });
 
-  if (!response.ok) return [];
-  return parseSearchResults(await response.text());
+  const html = await response.text();
+  if ([403, 429, 503].includes(response.status) || isCaptchaPage(html)) {
+    return { status: "blocked", reason: `Discovery blocked (HTTP ${response.status})` };
+  }
+  if (!response.ok) return { status: "failed", reason: `Discovery returned HTTP ${response.status}` };
+  return { status: "ok", candidates: parseSearchResults(html) };
 }
 
 // Reads search result cards in page order, one per ASIN.
@@ -79,10 +88,20 @@ export async function discoverProductCompetitors(
 
   const target = products[0];
   const searchQuery = target.brand ? `${target.brand} ${target.name}` : target.name;
-  const candidates = await searchAmazonCandidates(searchQuery, host);
-  if (candidates.length === 0) return 0;
-
   const source = sourceNameForHost(host);
+  const search = await searchAmazonCandidates(searchQuery, host).catch(async (error: unknown) => {
+    await recordAttempt(database, retailerId, {
+      productId: target.id, source, itemId: null, status: "failed", reason: "Discovery request failed",
+    });
+    throw error;
+  });
+  if (search.status !== "ok") {
+    await recordAttempt(database, retailerId, {
+      productId: target.id, source, itemId: null, status: search.status, reason: search.reason,
+    });
+    return 0;
+  }
+  if (search.candidates.length === 0) return 0;
   const now = new Date().toISOString();
   let added = 0;
 
@@ -96,7 +115,7 @@ export async function discoverProductCompetitors(
       [retailerId, target.id],
     );
     const known = new Set(listed.map((row) => row.asin));
-    for (const candidate of candidates) {
+    for (const candidate of search.candidates) {
       if (known.size >= MAX_LISTINGS_PER_PRODUCT) break;
       if (known.has(candidate.asin)) continue;
 
@@ -126,11 +145,9 @@ export async function discoverProductCompetitors(
           matchStatus,
         ],
       );
-      await connection.query(
-        `INSERT INTO attempts (id, retailer_id, product_id, source, status, reason, attempted_at)
-          VALUES ($1, $2, $3, $4, 'ok', null, $5)`,
-        [randomUUID(), retailerId, target.id, source, now],
-      );
+      await recordAttempt(connection, retailerId, {
+        productId: target.id, source, itemId: candidate.asin, status: "ok", reason: null,
+      }, now);
       added++;
     }
     await connection.query("COMMIT");

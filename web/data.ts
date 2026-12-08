@@ -6,7 +6,7 @@ export { offerUrl } from "../shared/offer-url.js";
 export type Availability = ApiObservation["availability"];
 export type MatchStatus = ApiObservation["matchStatus"];
 
-export type PricePoint = { observedAt: string; price: number | null };
+export type PricePoint = { observedAt: string; price: number | null; currency: string | null };
 
 // One competitor listing: its newest observation plus every earlier one.
 export type Offer = {
@@ -25,6 +25,7 @@ export type Offer = {
   matchStatus: MatchStatus;
   observedAt: string;
   collectedVia: ApiObservation["collectedVia"];
+  freshness?: ApiObservation["freshness"];
   history: PricePoint[];
   // Every observation of this listing; `id` is the newest, so an open page can still find its offer after a new send.
   observationIds: string[];
@@ -50,7 +51,7 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
     const listingKey = `${o.source}|${o.itemId}`;
     const listings = offersByProduct.get(productKey) ?? new Map<string, Offer>();
     offersByProduct.set(productKey, listings);
-    const point = { observedAt: o.observedAt, price: o.price === null ? null : Number(o.price) };
+    const point = { observedAt: o.observedAt, price: o.price === null ? null : Number(o.price), currency: o.currency };
     const existing = listings.get(listingKey);
     if (existing) {
       existing.history.unshift(point);
@@ -72,6 +73,7 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
       matchStatus: o.matchStatus,
       observedAt: o.observedAt,
       collectedVia: o.collectedVia,
+      freshness: o.freshness,
       history: [point],
       observationIds: [o.id],
     });
@@ -90,6 +92,40 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
   return catalog;
 }
 
+export function applyFreshnessDeadlines(products: Product[], now: number): { items: Product[]; nextStaleAt: number | null } {
+  let nextStaleAt = Infinity;
+  const items = products.map((product) => {
+    let changed = false;
+    const offers = product.offers.map((offer) => {
+      const { freshness } = offer;
+      if (!freshness?.staleAt || freshness.isStale) return offer;
+
+      const deadline = Date.parse(freshness.staleAt);
+      if (deadline <= now) {
+        changed = true;
+        return { ...offer, freshness: { ...freshness, isStale: true } };
+      }
+      if (deadline < nextStaleAt) nextStaleAt = deadline;
+      return offer;
+    });
+    return changed ? { ...product, offers } : product;
+  });
+
+  return { items, nextStaleAt: Number.isFinite(nextStaleAt) ? nextStaleAt : null };
+}
+
+export function chartHistory(offer: Pick<Offer, "history" | "freshness">): PricePoint[] {
+  return offer.freshness?.isStale ? offer.history.slice(0, -1) : offer.history;
+}
+
+export function chartSeries(history: PricePoint[]): { currency: string; points: PricePoint[] }[] {
+  const currencies = new Set(history.flatMap((point) => point.price !== null && point.currency ? [point.currency] : []));
+  return [...currencies].map((currency) => ({
+    currency,
+    points: history.filter((point) => point.currency === currency || (point.price === null && point.currency === null)),
+  }));
+}
+
 export function formatPrice(price: string | null, currency: string | null): string {
   if (price === null) return "Price unavailable";
   return currency === "GBP" ? `£${price}` : `${price} ${currency ?? ""}`.trim();
@@ -98,9 +134,9 @@ export function formatTime(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-// Only confirmed matches in one currency give a trustworthy comparison; null means mixed currencies.
+// Compare confirmed, fresh prices in one currency. A null result means mixed currencies.
 function comparable(list: Offer[]): Offer[] | null {
-  const priced = list.filter((o) => o.matchStatus === "confirmed" && o.price !== null);
+  const priced = list.filter((o) => o.matchStatus === "confirmed" && o.price !== null && !o.freshness?.isStale);
   return new Set(priced.map((o) => o.currency)).size > 1 ? null : priced;
 }
 

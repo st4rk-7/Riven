@@ -1,62 +1,132 @@
-import { randomUUID } from "node:crypto";
-
 import type { FastifyInstance } from "fastify";
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
 
 import {
   AttemptReportSchema,
   CapturedPageSchema,
-  type CollectionAttempt,
+  ClientAttemptIdSchema,
+  type CollectedObservation,
   type ExtensionOffer,
   ExtensionOfferSchema,
 } from "../shared/collected-observation.js";
-import { offerUrl } from "../shared/offer-url.js";
-import { saveObservation, sourceOf } from "./save-observation.js";
+import { itemIdFromPageUrl, offerUrl, sourceOf } from "../shared/offer-url.js";
+import { normalizeReportedAttemptTime, recordAttempt, summarizeFreshness } from "./attempts.js";
+import { saveObservation } from "./save-observation.js";
 import { extractOffer, type MatchedRules } from "./sources/extract.js";
 import { siteForHost } from "./sources/sites.js";
 import { crawlRetailerProducts, defaultAmazonHost, sourceNameForHost } from "./crawler.js";
 import { discoverProductCompetitors } from "./discovery.js";
 
+const OBSERVATION_FIELDS = `o.id, o.product_id AS "productId", o.item_id AS "itemId",
+  o.product_name AS "productName", o.price, o.currency, o.availability, o.seller,
+  o.shipping_cost AS "shippingCost", o.shipping_currency AS "shippingCurrency", o.item_condition AS "condition",
+  o.source, o.observed_at AS "observedAt", o.match_status AS "matchStatus", o.collected_via AS "collectedVia"`;
+
+type ObservationWithChecks = CollectedObservation & {
+  lastCheckedAt: Date | null;
+  lastSuccessfulAt: Date | null;
+  consecutiveFailures: number;
+  lastObservedAt: Date;
+};
+
+// Compute the checks once per listing and read them in the same snapshot as its observations.
+const OBSERVATIONS_WITH_CHECKS = `
+  WITH listings AS (
+    SELECT source, item_id, max(observed_at) AS last_observed_at
+    FROM observations WHERE retailer_id = $1 GROUP BY source, item_id
+  ), checks AS MATERIALIZED (
+    SELECT l.source, l.item_id, l.last_observed_at,
+      latest.attempted_at AS last_checked_at,
+      success.attempted_at AS last_successful_at, failure.total AS consecutive_failures
+    FROM listings l
+    LEFT JOIN LATERAL (
+      SELECT attempted_at FROM attempts
+      WHERE retailer_id = $1 AND source = l.source AND item_id = l.item_id
+      ORDER BY attempted_at DESC, recorded_order DESC LIMIT 1
+    ) latest ON true
+    LEFT JOIN LATERAL (
+      SELECT attempted_at, recorded_order FROM attempts
+      WHERE retailer_id = $1 AND source = l.source AND item_id = l.item_id AND status = 'ok'
+      ORDER BY attempted_at DESC, recorded_order DESC LIMIT 1
+    ) success ON true
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int AS total FROM attempts
+      WHERE retailer_id = $1 AND source = l.source AND item_id = l.item_id AND status IN ('failed', 'blocked')
+        AND (attempted_at, recorded_order) > (
+          COALESCE(success.attempted_at, '-infinity'::timestamptz), COALESCE(success.recorded_order, 0)
+        )
+    ) failure
+  )
+  SELECT ${OBSERVATION_FIELDS}, checks.last_checked_at AS "lastCheckedAt",
+    checks.last_successful_at AS "lastSuccessfulAt", checks.consecutive_failures AS "consecutiveFailures",
+    checks.last_observed_at AS "lastObservedAt"
+  FROM observations o JOIN checks USING (source, item_id)
+  WHERE o.retailer_id = $1 ORDER BY o.observed_at DESC, o.id`;
+
 export function registerObservationRoutes(app: FastifyInstance, database: Pool) {
-  async function recordAttempt(
-    retailerId: string,
-    attempt: Omit<CollectionAttempt, "id" | "attemptedAt">,
-    connection: Pool | PoolClient = database,
-  ): Promise<CollectionAttempt> {
-    const result = { id: randomUUID(), attemptedAt: new Date().toISOString(), ...attempt };
-    await connection.query(`INSERT INTO attempts (id, retailer_id, product_id, source, status, reason, attempted_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [result.id, retailerId, result.productId, result.source, result.status, result.reason, result.attemptedAt]);
-    return result;
+  async function recordExtensionFailure(
+    retailerId: string, pageUrl: unknown, status: "failed" | "blocked", reason: string,
+    clientAttemptId?: string, attemptedAt?: string,
+  ) {
+    const source = sourceOf(pageUrl);
+    if (!source) return undefined;
+    return recordAttempt(database, retailerId, {
+      productId: null, itemId: itemIdFromPageUrl(pageUrl), source, status, reason,
+    }, attemptedAt, clientAttemptId);
   }
+
+  const alreadyRecorded = { code: "ATTEMPT_ALREADY_RECORDED", message: "Riven already recorded this check." };
+  const unsupportedSource = { code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." };
+  const invalidAttemptId = { code: "INVALID_ATTEMPT_ID", message: "clientAttemptId must be a UUID." };
 
   app.post("/api/v1/observations", async (request, reply) => {
     const retailerId = request.identity!.retailer.id;
+    const body = request.body as { pageUrl?: unknown; clientAttemptId?: unknown } | null;
+    const attemptId = ClientAttemptIdSchema.safeParse(body?.clientAttemptId);
+    if (!attemptId.success) return reply.code(400).send(invalidAttemptId);
+
     const parsed = ExtensionOfferSchema.safeParse(request.body);
     if (!parsed.success) {
       const message = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300);
-      const source = sourceOf((request.body as { pageUrl?: unknown } | null)?.pageUrl);
-      if (source) await recordAttempt(retailerId, { productId: null, source, status: "failed", reason: message });
+      await recordExtensionFailure(retailerId, body?.pageUrl, "failed", message, attemptId.data);
       return reply.code(400).send({ code: "INVALID_OFFER", message });
     }
-    if (!sourceOf(parsed.data.pageUrl)) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
+    const { pageUrl } = parsed.data;
+    const source = sourceOf(pageUrl);
+    if (!source) return reply.code(400).send(unsupportedSource);
+
+    const expectedItemId = itemIdFromPageUrl(pageUrl);
+    if (expectedItemId && expectedItemId !== parsed.data.itemId) {
+      const message = "The offer item ID did not match the listing URL.";
+      await recordExtensionFailure(retailerId, pageUrl, "failed", message, attemptId.data);
+      return reply.code(400).send({ code: "INVALID_OFFER", message });
     }
-    return reply.code(201).send(await saveExtensionOffer(retailerId, parsed.data, null));
+    const observation = await saveExtensionOffer(retailerId, source, parsed.data, null);
+    return observation ? reply.code(201).send(observation) : reply.code(409).send(alreadyRecorded);
   });
 
-  // Saves an offer from the extension with its ok attempt, in one transaction.
-  async function saveExtensionOffer(retailerId: string, { pageUrl, ...offer }: ExtensionOffer, rules: MatchedRules | null) {
+  // The observation and terminal attempt commit together.
+  async function saveExtensionOffer(
+    retailerId: string, source: string, { pageUrl, clientAttemptId, ...offer }: ExtensionOffer, rules: MatchedRules | null,
+  ) {
     const connection = await database.connect();
     try {
       await connection.query("BEGIN");
-      const observation = await saveObservation(connection, retailerId, offer, sourceOf(pageUrl)!, "extension", new Date(), rules);
-      await recordAttempt(retailerId, { productId: observation.productId, source: observation.source, status: "ok", reason: null }, connection);
+      const now = new Date();
+      const checkedAt = now.toISOString();
+      const observation = await saveObservation(connection, retailerId, offer, source, "extension", now, rules);
+      const attempt = await recordAttempt(connection, retailerId, {
+        productId: observation.productId, itemId: observation.itemId, source: observation.source, status: "ok", reason: null,
+      }, checkedAt, clientAttemptId);
+      if (!attempt) {
+        await connection.query("ROLLBACK");
+        return null;
+      }
       await connection.query(
         `UPDATE extension_listing_claims
             SET checked_at = GREATEST(checked_at, $3::timestamptz), reserved_until = NULL
           WHERE source = $1 AND item_id = $2 AND retailer_id = $4`,
-        [observation.source, observation.itemId, observation.observedAt, retailerId],
+        [observation.source, observation.itemId, checkedAt, retailerId],
       );
       await connection.query("COMMIT");
       return observation;
@@ -68,31 +138,49 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
     }
   }
 
-  // The extension sends the product part of a page; the server reads it with the site's rules and keeps only the offer.
+  // The extension sends the product part of a page; the server keeps the reading.
   app.post("/api/v1/pages", { bodyLimit: 3 * 1024 * 1024 }, async (request, reply) => {
     const retailerId = request.identity!.retailer.id;
+    const body = request.body as { pageUrl?: unknown; clientAttemptId?: unknown } | null;
+    const attemptId = ClientAttemptIdSchema.safeParse(body?.clientAttemptId);
+    if (!attemptId.success) return reply.code(400).send(invalidAttemptId);
+
     const parsed = CapturedPageSchema.safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send({ code: "INVALID_PAGE", message: "pageUrl and html are required." });
-    const { pageUrl, html } = parsed.data;
+    if (!parsed.success) {
+      const message = "pageUrl and html are required.";
+      await recordExtensionFailure(retailerId, body?.pageUrl, "failed", message, attemptId.data);
+      return reply.code(400).send({ code: "INVALID_PAGE", message });
+    }
+    const { pageUrl, html, clientAttemptId } = parsed.data;
     const source = sourceOf(pageUrl);
     const site = siteForHost(new URL(pageUrl).hostname);
-    if (!source || !site) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
+    if (!source || !site) return reply.code(400).send(unsupportedSource);
+
+    if (site.blocked.test(html)) {
+      const message = "The marketplace showed a challenge page.";
+      await recordExtensionFailure(retailerId, pageUrl, "blocked", message, clientAttemptId);
+      return reply.code(422).send({ code: "BLOCKED_PAGE", message });
     }
+
     let offer: ExtensionOffer;
     let rules: MatchedRules;
     try {
       const extracted = extractOffer(html, site, pageUrl);
       rules = extracted.rules;
-      const checked = ExtensionOfferSchema.safeParse({ pageUrl, ...extracted.offer });
+      const checked = ExtensionOfferSchema.safeParse({ pageUrl, clientAttemptId, ...extracted.offer });
       if (!checked.success) throw new Error(checked.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+      const expectedItemId = itemIdFromPageUrl(pageUrl);
+      if (expectedItemId && expectedItemId !== checked.data.itemId) {
+        throw new Error("The captured item ID did not match the listing URL.");
+      }
       offer = checked.data;
     } catch (error) {
       const reason = (error as Error).message.slice(0, 300);
-      await recordAttempt(retailerId, { productId: null, source, status: "failed", reason });
+      await recordExtensionFailure(retailerId, pageUrl, "failed", reason, clientAttemptId);
       return reply.code(422).send({ code: "UNREADABLE_PAGE", message: reason });
     }
-    return reply.code(201).send(await saveExtensionOffer(retailerId, offer, rules));
+    const observation = await saveExtensionOffer(retailerId, source, offer, rules);
+    return observation ? reply.code(201).send(observation) : reply.code(409).send(alreadyRecorded);
   });
 
   app.get("/api/v1/listings/due", async (request) => {
@@ -154,31 +242,53 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
   });
 
   app.get("/api/v1/observations", async (request) => {
-    const { rows } = await database.query(`SELECT id, product_id AS "productId", item_id AS "itemId",
-      product_name AS "productName", price, currency, availability, seller,
-      shipping_cost AS "shippingCost", shipping_currency AS "shippingCurrency", item_condition AS "condition", source,
-      observed_at AS "observedAt", match_status AS "matchStatus", collected_via AS "collectedVia"
-      FROM observations WHERE retailer_id = $1 ORDER BY observed_at DESC, id`, [request.identity!.retailer.id]);
-    return rows;
+    const retailerId = request.identity!.retailer.id;
+    const { includeFreshness } = request.query as { includeFreshness?: unknown };
+    if (includeFreshness !== "true") {
+      const { rows } = await database.query(`SELECT ${OBSERVATION_FIELDS}
+        FROM observations o WHERE o.retailer_id = $1 ORDER BY o.observed_at DESC, o.id`, [retailerId]);
+      return rows;
+    }
+
+    const { rows } = await database.query<ObservationWithChecks>(OBSERVATIONS_WITH_CHECKS, [retailerId]);
+    const now = Date.now();
+    return rows.map(({ lastCheckedAt, lastSuccessfulAt, consecutiveFailures, lastObservedAt, ...observation }) => ({
+      ...observation,
+      freshness: summarizeFreshness(lastCheckedAt, lastSuccessfulAt, consecutiveFailures, lastObservedAt, now),
+    }));
   });
 
   app.post("/api/v1/attempts", async (request, reply) => {
     const parsed = AttemptReportSchema.safeParse(request.body);
+    const invalidTime = { code: "INVALID_ATTEMPT_TIME", message: "A delayed attempt needs a UUID and a valid time within the reporting window." };
     if (!parsed.success) {
-      return reply.code(400).send({ code: "INVALID_ATTEMPT", message: "pageUrl, status and reason are required." });
+      if (parsed.error.issues.some((issue) => issue.path[0] === "attemptedAt")) return reply.code(400).send(invalidTime);
+      return reply.code(400).send({ code: "INVALID_ATTEMPT", message: "Check the attempt fields." });
     }
-    const source = sourceOf(parsed.data.pageUrl);
-    if (!source) {
-      return reply.code(400).send({ code: "UNSUPPORTED_SOURCE", message: "Only supported marketplace pages are accepted." });
-    }
-    const attempt = await recordAttempt(request.identity!.retailer.id,
-      { productId: null, source, status: parsed.data.status, reason: parsed.data.reason });
-    return reply.code(201).send(attempt);
+    const { pageUrl, status, reason, clientAttemptId, attemptedAt } = parsed.data;
+    const reportTime = attemptedAt && clientAttemptId ? normalizeReportedAttemptTime(attemptedAt) : undefined;
+    if (attemptedAt !== undefined && !reportTime) return reply.code(400).send(invalidTime);
+    const attempt = await recordExtensionFailure(
+      request.identity!.retailer.id, pageUrl, status, reason, clientAttemptId, reportTime ?? undefined,
+    );
+    if (attempt === undefined) return reply.code(400).send(unsupportedSource);
+    return attempt ? reply.code(201).send(attempt) : reply.code(200).send({ duplicate: true });
+  });
+
+  app.get("/api/v1/attempts/:clientAttemptId", async (request, reply) => {
+    const { clientAttemptId } = request.params as { clientAttemptId: string };
+    const parsed = ClientAttemptIdSchema.safeParse(clientAttemptId);
+    if (!parsed.success || !parsed.data) return reply.code(400).send(invalidAttemptId);
+    const { rows: [attempt] } = await database.query(
+      "SELECT status FROM attempts WHERE retailer_id = $1 AND client_attempt_id = $2",
+      [request.identity!.retailer.id, parsed.data],
+    );
+    return attempt ?? reply.code(404).send({ code: "ATTEMPT_NOT_FOUND", message: "No completed check was found." });
   });
 
   app.get("/api/v1/attempts", async (request) => {
-    const { rows } = await database.query(`SELECT id, product_id AS "productId", source, status, reason,
-      attempted_at AS "attemptedAt" FROM attempts WHERE retailer_id = $1 ORDER BY attempted_at DESC, id`,
+    const { rows } = await database.query(`SELECT id, product_id AS "productId", item_id AS "itemId", source, status, reason,
+      attempted_at AS "attemptedAt" FROM attempts WHERE retailer_id = $1 ORDER BY attempted_at DESC, recorded_order DESC`,
     [request.identity!.retailer.id]);
     return rows;
   });

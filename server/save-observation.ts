@@ -11,27 +11,11 @@ import type { MatchedRules } from "./sources/extract.js";
 
 export type LinkableProduct = RetailerProduct & { id: string };
 type OfferDetails = Pick<ExtensionOffer, "shippingCost" | "shippingCurrency" | "condition">;
-export type ListingOffer = Omit<ExtensionOffer, "pageUrl" | keyof OfferDetails> & Partial<OfferDetails>;
+export type ListingOffer = Omit<ExtensionOffer, "pageUrl" | "clientAttemptId" | keyof OfferDetails> & Partial<OfferDetails>;
 
-const SOURCES: Record<string, string> = {
-  "www.amazon.co.uk": "Amazon UK",
-  "amazon.co.uk": "Amazon UK",
-  "www.amazon.sg": "Amazon SG",
-  "amazon.sg": "Amazon SG",
-  "www.amazon.com": "Amazon US",
-  "amazon.com": "Amazon US",
-  "www.ebay.com": "eBay US",
-  "ebay.com": "eBay US",
-  "www.ebay.co.uk": "eBay UK",
-  "ebay.co.uk": "eBay UK",
-};
+export { itemIdFromPageUrl, sourceOf } from "../shared/offer-url.js";
 
 const HOSTS: Record<string, string> = { "Amazon UK": "www.amazon.co.uk", "Amazon SG": "www.amazon.sg", "Amazon US": "www.amazon.com" };
-
-export function sourceOf(pageUrl: unknown): string | null {
-  if (typeof pageUrl !== "string" || !URL.canParse(pageUrl)) return null;
-  return SOURCES[new URL(pageUrl).hostname] ?? null;
-}
 
 // The page a listing lives on, or null for a source Riven cannot fetch.
 export function listingUrl(source: string, itemId: string): string | null {

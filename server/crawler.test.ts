@@ -92,7 +92,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
       [retailerA, productA],
     );
     expect(attempts.length).toBe(1);
-    expect(attempts[0].status).toBe("ok");
+    expect(attempts[0]).toMatchObject({ status: "ok", item_id: "1529922607" });
     expect(attempts[0].reason).toBeNull();
   });
 
@@ -133,7 +133,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
       [retailerB, productB],
     );
     expect(attempts.length).toBe(1);
-    expect(attempts[0].status).toBe("blocked");
+    expect(attempts[0]).toMatchObject({ status: "blocked", item_id: "B000000002" });
     expect(attempts[0].reason).toContain("503");
   });
 

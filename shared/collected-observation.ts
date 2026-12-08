@@ -1,9 +1,12 @@
 import { z } from "zod";
 
+export const ClientAttemptIdSchema = z.uuid().optional();
+
 // What the browser extension sends: one offer read from a page the user viewed.
 export const ExtensionOfferSchema = z
   .object({
     pageUrl: z.url(),
+    clientAttemptId: ClientAttemptIdSchema,
     itemId: z.string().regex(/^[A-Za-z0-9:_-]{1,64}$/),
     productName: z.string().trim().min(1).max(500),
     price: z
@@ -35,6 +38,7 @@ export type ExtensionOffer = z.infer<typeof ExtensionOfferSchema>;
 export const CapturedPageSchema = z.object({
   pageUrl: z.url(),
   html: z.string().min(1).max(2_000_000),
+  clientAttemptId: ClientAttemptIdSchema,
 });
 
 // What Riven stores and shows for a collected offer.
@@ -62,14 +66,26 @@ export const AttemptReportSchema = z.object({
   pageUrl: z.url(),
   status: z.enum(["failed", "blocked"]),
   reason: z.string().trim().min(1).max(300),
+  clientAttemptId: ClientAttemptIdSchema,
+  attemptedAt: z.iso.datetime().optional(),
 });
 
 export type AttemptReport = z.infer<typeof AttemptReportSchema>;
+
+export type OfferFreshness = {
+  lastCheckedAt: string | null;
+  lastSuccessfulAt: string | null;
+  consecutiveFailures: number;
+  checkStatus: "unknown" | "healthy" | "retrying" | "failing";
+  staleAt: string | null;
+  isStale: boolean;
+};
 
 // One try at collecting an offer, kept whether or not it produced an observation.
 export type CollectionAttempt = {
   id: string;
   productId: string | null;
+  itemId: string | null;
   source: string;
   status: "ok" | "blocked" | "failed";
   reason: string | null;

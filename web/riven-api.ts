@@ -1,4 +1,5 @@
 // Calls to Riven's API (docs/api.md). The session lives in an HttpOnly cookie.
+import type { OfferFreshness } from "../shared/collected-observation.js";
 
 export type Session = {
   user: { id: string; name: string };
@@ -27,6 +28,7 @@ export type ApiObservation = {
   observedAt: string;
   matchStatus: "confirmed" | "unverified" | "mismatch";
   collectedVia: "extension" | "crawler";
+  freshness?: OfferFreshness;
 };
 
 export class ApiError extends Error {
@@ -64,7 +66,7 @@ export const api = {
   signOut: () => request<void>("/auth/sign-out", "POST"),
   products: () => request<{ products: ApiProduct[] }>("/products").then((r) => r.products),
   createProduct: (input: NewProductInput) => request<ApiProduct>("/products", "POST", input),
-  observations: () => request<ApiObservation[]>("/observations"),
+  observations: () => request<ApiObservation[]>("/observations?includeFreshness=true"),
   discoverCompetitors: (productId: string) =>
     request<{ discovered: number }>(`/products/${productId}/discover`, "POST"),
   updateMatchStatus: (observationId: string, matchStatus: "confirmed" | "mismatch") =>
