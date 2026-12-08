@@ -42,7 +42,7 @@ Terminology: **product** (what the retailer tracks), **offer/listing** (a compet
 ## Brand Commitments
 
 - Name: Riven.
-- Binding visual direction chosen by the team lead (25 Oct 2026): the whole product matches the public landing page (`web/landing/`, live at https://riven.sbs). Colours only blue `#0b75fe`, deep blue `#095fdf`, faded blue `#ace6fd`, mist blue `#e1f4fd`, black `#0c0c0c` and white; Inter with tight tracking for text, Geist Mono for small labels; rounded cards, thin dividers, pill status chips. App screens keep motion subtle (hover, short fades) and respect reduced motion. Reference sites are for inspiration only: no copied logos, copy or assets.
+- Binding visual direction chosen by the team lead (25 Oct 2026): the whole product matches the public landing page (`web/landing/`, live at https://riven.sbs). Colours only blue `#0b75fe`, deep blue `#095fdf`, faded blue `#ace6fd`, mist blue `#e1f4fd`, black `#0c0c0c` and white; Inter with tight tracking for text, Geist Mono for small labels; rounded cards, thin dividers, pill status chips. Landing page (8 Dec 2026): Instrument Serif for display headlines and a public-domain etching (Simone Cantarini, *Mercury and Argus*, The Met) recoloured in the Riven blues. App screens keep motion subtle (hover, short fades) and respect reduced motion. Reference sites are for inspiration only: no copied logos, copy or assets.
 - Logo: the blue LED-style mark in `web/public/icon.png`.
 
 ## Evidence on Hand
