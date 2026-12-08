@@ -1,7 +1,7 @@
 # Riven API
 
-Status: implemented backend contract for RIV-15; frontend and real-browser
-extension integration checks remain pending.
+Status: implemented backend routes in this checkout. Real-browser extension
+integration checks remain pending.
 
 Authentication uses Better Auth 1.7.11 and PostgreSQL. Public sign-up requests
 email verification; the workspace and first user are created when the link is used.
@@ -48,18 +48,73 @@ Errors use this shape:
 | 400 | INVALID_STATUS | Unsupported or missing match status |
 | 400 | INVALID_OFFER | Invalid observation request |
 | 400 | INVALID_ATTEMPT | Invalid attempt request |
+| 400 | INVALID_PAGE | Captured-page request is missing a valid URL or HTML |
+| 400 | INVALID_SCHEDULE | Unsupported product check interval |
 | 400 | UNSUPPORTED_SOURCE | Source is not supported |
 | 401 | INVALID_CREDENTIALS | Email or password is incorrect |
 | 401 | UNAUTHENTICATED | Missing, invalid or expired session |
 | 400 | INVALID_TOKEN | Sign-up verification link is invalid, expired or already used |
 | 403 | FORBIDDEN_ORIGIN | Request origin is not allowed |
 | 404 | NOT_FOUND | Requested product or observation is missing or not owned by the retailer |
+| 422 | UNREADABLE_PAGE | A supported captured page did not contain a valid offer |
 | 429 | RATE_LIMITED | Too many sign-in attempts; see Retry-After |
 | 503 | SIGNUP_UNAVAILABLE | Mail sender is not configured |
 | 500 | INTERNAL_ERROR | Unexpected server failure |
+| 502 | — | Practice endpoint returns `{ "error": "Could not collect from the practice site." }` rather than the common error shape |
 
 Messages must not expose passwords, session tokens, database details
 or internal stack traces.
+
+## Public observation examples
+
+These two demonstration endpoints require no session, accept no request body,
+and do not write observations or collection attempts.
+
+### GET /api/v1/demo-observation
+
+Success: 200. The values are a fixed synthetic fixture, not a live marketplace price.
+
+```json
+{
+  "mode": "synthetic",
+  "productName": "Sample wired mouse",
+  "price": "19.99",
+  "currency": "GBP",
+  "availability": "in_stock",
+  "source": "Synthetic fixture (not Amazon)",
+  "observedAt": "2026-09-30T00:00:00Z",
+  "matchStatus": "unverified"
+}
+```
+
+There is no route-specific input error. An unexpected server failure uses
+`500 INTERNAL_ERROR`, in the common error shape above.
+
+### GET /api/v1/practice-observation
+
+Success: 200. The server fetches one fixed page from `books.toscrape.com`;
+its price, stock and observation time depend on that response. This is a
+practice-site reading, not an Amazon offer.
+
+```json
+{
+  "mode": "practice",
+  "productName": "A Light in the Attic",
+  "price": "51.77",
+  "currency": "GBP",
+  "availability": "in_stock",
+  "source": "books.toscrape.com (practice site)",
+  "observedAt": "2026-10-19T09:00:00Z",
+  "matchStatus": "unverified"
+}
+```
+
+If the practice page cannot be fetched or read, success is not implied:
+the route returns 502 with its existing error shape:
+
+```json
+{ "error": "Could not collect from the practice site." }
+```
 
 ## Sign in
 
@@ -226,6 +281,8 @@ Riven cannot read (another site, or Amazon blocked the request).
 
 Requires a valid session and a trusted write origin. `id` is a product ID.
 
+Request:
+
 ```json
 { "name": "Wireless Mouse", "brand": "Logitech", "ownPrice": "24.99", "ownCurrency": "GBP" }
 ```
@@ -236,20 +293,41 @@ price and currency. A supplied price needs a three-letter currency code.
 The item ID cannot be changed here.
 
 Success: 200 with the updated product in the same shape as an item in the
-GET products response. Returns 400 INVALID_PRODUCT for invalid input or
-404 NOT_FOUND if the product is missing or belongs to another retailer.
+GET products response:
+
+```json
+{ "id": "product-1", "name": "Wireless Mouse", "brand": "Logitech", "itemId": "B00552K0GM", "ownPrice": "24.99", "ownCurrency": "GBP" }
+```
+
+For invalid input, the response is 400, for example:
+
+```json
+{ "code": "INVALID_PRODUCT", "message": "Enter a product name, and a price like 1049.00 with a currency." }
+```
+
+A missing or other retailer's product returns 404 NOT_FOUND.
 
 ### PATCH /api/v1/products/:id/schedule
 
 Requires a valid session and a trusted write origin. Only the product owner
 can update its schedule.
 
-Send `{ "checkEveryHours": 12 }` with an interval of `6`, `12`, or `24`.
+Request: send `{ "checkEveryHours": 12 }` with an interval of `6`, `12`, or `24`.
 Send `{ "checkEveryHours": null }` to pause checks.
 
-Returns `200` with `checkEveryHours` and `nextCheckAt`. Both fields are
-`null` when paused. Errors: `400 INVALID_SCHEDULE`, `401 UNAUTHENTICATED`,
-`403 FORBIDDEN_ORIGIN`, or `404 NOT_FOUND`.
+Success: 200 with `checkEveryHours` and `nextCheckAt`; for a paused product:
+
+```json
+{ "checkEveryHours": null, "nextCheckAt": null }
+```
+
+Invalid intervals return 400, for example:
+
+```json
+{ "code": "INVALID_SCHEDULE", "message": "checkEveryHours must be 6, 12, 24, or null." }
+```
+
+Other errors: 401 UNAUTHENTICATED, 403 FORBIDDEN_ORIGIN, or 404 NOT_FOUND.
 
 ### POST /api/v1/products/:id/discover
 
@@ -270,7 +348,11 @@ Success: 200.
 `discovered` counts newly saved candidates. A missing product, a product
 owned by another retailer, or no new candidates returns
 `200 { "discovered": 0 }`. A non-success response from Amazon also produces
-zero; a thrown search or database error returns 500 INTERNAL_ERROR.
+zero. A thrown search or database error returns 500, for example:
+
+```json
+{ "code": "INTERNAL_ERROR", "message": "The request could not be completed." }
+```
 
 ### DELETE /api/v1/products/:id
 
@@ -281,8 +363,12 @@ Deletes the signed-in retailer's product, its linked observation history, and
 its linked collection attempts in one transaction. Other retailers' records
 and unlinked records are unaffected.
 
-Success: 204 with no body. Returns 404 NOT_FOUND if the product is missing
-or belongs to another retailer.
+Success: 204 with no response body. A missing or other retailer's product
+returns 404, for example:
+
+```json
+{ "code": "NOT_FOUND", "message": "Product not found." }
+```
 
 ## Observations
 
@@ -406,6 +492,58 @@ Invalid offers from a supported source record a failed attempt after
 authentication. An invalid offer does not create an observation.
 Unsupported sources are rejected.
 
+### POST /api/v1/pages
+
+Requires a valid session and a trusted write origin. The extension sends only
+the product part of a supported marketplace page, plus its URL. The server
+parses the HTML using the site rules, saves the observation and a successful
+attempt in one transaction, and discards the HTML. It does not store the page.
+
+Request (the `html` value is one JSON string):
+
+```json
+{
+  "pageUrl": "https://www.amazon.co.uk/dp/B000000001",
+  "html": "<html><body><div id=\"centerCol\"><h1 id=\"productTitle\">Example wireless mouse</h1><input name=\"ASIN\" value=\"B000000001\"></div><div id=\"rightCol\"><div id=\"buybox\"><span class=\"priceToPay\"><span class=\"a-offscreen\">£19.99</span></span></div><div id=\"availability\">In Stock</div></div></body></html>"
+}
+```
+
+`pageUrl` must be a URL from a supported host; `html` must be nonempty and at
+most 2,000,000 characters. The request body limit is 3 MiB. The response has
+the same observation shape as GET /api/v1/observations. For example:
+
+```json
+{
+  "id": "observation-2",
+  "productId": null,
+  "itemId": "B000000001",
+  "productName": "Example wireless mouse",
+  "price": "19.99",
+  "currency": "GBP",
+  "availability": "in_stock",
+  "seller": null,
+  "shippingCost": null,
+  "shippingCurrency": null,
+  "condition": null,
+  "source": "Amazon UK",
+  "observedAt": "2026-10-19T09:00:00Z",
+  "matchStatus": "unverified",
+  "collectedVia": "extension"
+}
+```
+
+Success: 201. The server derives retailer ownership from the session and
+records which site rules matched in the database. An unreadable page records
+a failed attempt and returns 422, without a new observation:
+
+```json
+{ "code": "UNREADABLE_PAGE", "message": "Not an Amazon product page: no product title found." }
+```
+
+Other errors: 400 INVALID_PAGE for missing or invalid URL/HTML, 400
+UNSUPPORTED_SOURCE for an unsupported host, and 401 UNAUTHENTICATED for a
+missing or expired session.
+
 ### PATCH /api/v1/observations/:id
 
 Requires a valid session and a trusted write origin. `id` is an observation ID.
@@ -419,9 +557,26 @@ Request:
 Use `confirmed` to accept the match or `mismatch` to reject it.
 This changes the selected observation's match status only.
 
-Success: 200 with the updated observation in the GET observation shape.
-Returns 400 INVALID_STATUS for any other or missing status, or 404 NOT_FOUND
-if the observation is missing or belongs to another retailer.
+Success: 200 with the updated observation in the GET observation shape:
+
+```json
+{
+  "id": "observation-1", "productId": "product-1", "itemId": "B000000001",
+  "productName": "Example wireless mouse", "price": "19.99", "currency": "GBP",
+  "availability": "in_stock", "seller": null, "shippingCost": null,
+  "shippingCurrency": null, "condition": null, "source": "Amazon UK",
+  "observedAt": "2026-10-19T09:00:00Z", "matchStatus": "confirmed",
+  "collectedVia": "extension"
+}
+```
+
+Any other or missing status returns 400, for example:
+
+```json
+{ "code": "INVALID_STATUS", "message": "matchStatus must be 'confirmed' or 'mismatch'." }
+```
+
+A missing or other retailer's observation returns 404 NOT_FOUND.
 
 ### DELETE /api/v1/observations/:id/listing
 
@@ -433,8 +588,12 @@ source and item ID as the selected observation. If the selected observation is
 unlinked, only matching unlinked observations are removed. The product and
 collection attempts are retained.
 
-Success: 204 with no body. Returns 404 NOT_FOUND if the selected observation
-is missing or belongs to another retailer.
+Success: 204 with no response body. A missing or other retailer's observation
+returns 404, for example:
+
+```json
+{ "code": "NOT_FOUND", "message": "Offer not found." }
+```
 
 ## Attempts
 
@@ -527,6 +686,12 @@ Success: 202.
 202 acknowledges the start of background work; it does not report collection
 success or return a job ID. Read the observations and attempts endpoints for
 recorded results.
+
+A missing session returns 401, for example:
+
+```json
+{ "code": "UNAUTHENTICATED", "message": "Please sign in." }
+```
 
 ## Implementation checks
 
