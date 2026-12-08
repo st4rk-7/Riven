@@ -74,7 +74,8 @@ async function main() {
       if ("blocked" in page) {
         const reason = `${site.name} showed a challenge page.`;
         status.className = "error";
-        status.textContent = `${reason} ${await recordAttempt(action, "blocked", reason)}`;
+        const report = await recordAttempt(action, "blocked", reason);
+        status.textContent = report ? `${reason} ${report}` : reason;
         return;
       }
       const offer = await sendPage(action, page.html);
@@ -86,6 +87,7 @@ async function main() {
       status.textContent = action ? await reportFailedCheck(action, error)
         : error instanceof CollectionError ? error.message : "Riven could not start the check.";
     } finally {
+      await action?.reservation?.close().catch(() => undefined);
       if (!saved) button.disabled = false;
     }
   });

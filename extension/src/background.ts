@@ -68,7 +68,8 @@ async function fetchOffer(url: string, workspace?: string): Promise<FetchReply> 
         pause(site).then(() => true, () => false),
         recordAttempt(action, "blocked", reason),
       ]);
-      return { ok: false, error: paused ? `${reason} Checks on it are paused for 6 hours. ${report}` : `${reason} ${report}` };
+      const details = paused ? `${reason} Checks on it are paused for 6 hours.` : reason;
+      return { ok: false, error: report ? `${details} ${report}` : details };
     }
     const offer = await sendPage(action, page.html);
     return offer
@@ -84,6 +85,7 @@ async function fetchOffer(url: string, workspace?: string): Promise<FetchReply> 
       ? { ok: false, error: message, unconfirmed: true }
       : { ok: false, error: message };
   } finally {
+    await action?.reservation?.close().catch(() => undefined);
     if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => undefined);
   }
 }

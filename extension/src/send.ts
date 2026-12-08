@@ -2,7 +2,7 @@ import { ATTEMPT_REPORT_TTL_MS, ATTEMPT_REPORT_FUTURE_SKEW_MS } from "../../shar
 import { safeAttemptPageUrl, sourceOf } from "../../shared/offer-url.js";
 import { type Site, siteForHost } from "../../server/sources/sites.js";
 import {
-  clearPendingSubmission, pendingSubmissionKey, prunePendingSubmissions, readPendingSubmission, reservePendingSubmission,
+  confirmPendingSubmission, pendingSubmissionKey, preparePendingSubmission, prunePendingSubmissions, reservePendingSubmission,
 } from "./pending-submission.js";
 
 // Shared by the popup and the background worker, so both talk to Riven the same way.
@@ -25,7 +25,8 @@ export type SavedOffer = {
 };
 
 export type CollectionAction = {
-  workspace: string; pageUrl: string; clientAttemptId: string; pendingKey: string | null; resumed: boolean;
+  workspace: string; pageUrl: string; clientAttemptId: string; pendingKey: string | null;
+  reservation?: Awaited<ReturnType<typeof reservePendingSubmission>>;
 };
 
 export class CollectionError extends Error {
@@ -73,12 +74,12 @@ export async function collectionWorkspace(): Promise<string> {
 
 export async function collectionAction(workspace: string, pageUrl: string): Promise<CollectionAction> {
   const pendingKey = pendingSubmissionKey(RIVEN_API, workspace, pageUrl);
-  const previous = pendingKey ? await readPendingSubmission(pendingKey).catch(() => {
-    throw new CollectionError("Chrome could not read the previous check. No page was submitted.", "unknown");
+  const reservation = pendingKey ? await reservePendingSubmission(pendingKey).catch(() => {
+    throw new CollectionError("Chrome could not keep the check ID. No page was submitted.", "unknown");
   }) : undefined;
   return {
-    workspace, pageUrl, pendingKey, resumed: Boolean(previous),
-    clientAttemptId: previous?.clientAttemptId ?? crypto.randomUUID(),
+    workspace, pageUrl, pendingKey, reservation,
+    clientAttemptId: reservation?.clientAttemptId ?? crypto.randomUUID(),
   };
 }
 
@@ -87,7 +88,7 @@ async function reconcilePage(workspace: string, clientAttemptId: string, pending
   const response = await call("/attempts/" + clientAttemptId, workspace).catch(() => null);
   const result = response?.ok ? await response.json().catch(() => null) : null;
   if (result?.status === "ok" || result?.status === "blocked" || result?.status === "failed") {
-    await clearPendingSubmission(pendingKey, clientAttemptId).catch(() => undefined);
+    await confirmPendingSubmission(pendingKey, clientAttemptId).catch(() => undefined);
     if (result.status === "ok") return null;
     if (result.status === "blocked") throw new CollectionError("The marketplace showed a challenge page.", "blocked");
     throw new CollectionError("Riven recorded this check as unsuccessful.", "failed");
@@ -101,14 +102,13 @@ async function reconcilePage(workspace: string, clientAttemptId: string, pending
 
 // A null result means Riven confirmed a save whose original response was unavailable.
 export async function sendPage(action: CollectionAction, html: string): Promise<SavedOffer | null> {
-  const { workspace, pageUrl, pendingKey } = action;
+  const { workspace, pageUrl, pendingKey, clientAttemptId } = action;
   if (!pendingKey) throw new CollectionError("Open a direct marketplace listing link before sending the page.", "unknown");
 
-  // A retry keeps its original ID even if the earlier request finishes during capture.
-  const clientAttemptId = action.resumed ? action.clientAttemptId
-    : await reservePendingSubmission(pendingKey, action.clientAttemptId).catch(() => {
-      throw new CollectionError("Chrome could not keep the check ID. No page was submitted.", "unknown");
-    });
+  const shouldPost = await preparePendingSubmission(pendingKey, clientAttemptId).catch(() => {
+    throw new CollectionError("Chrome could not keep the check ID. No page was submitted.", "unknown");
+  });
+  if (!shouldPost) return reconcilePage(workspace, clientAttemptId, pendingKey, true);
   const response = await call("/pages", workspace, { pageUrl, html, clientAttemptId }).catch(() => null);
   const body = response ? await response.json().catch(() => null) : null;
   if (response?.status === 401) {
@@ -118,12 +118,12 @@ export async function sendPage(action: CollectionAction, html: string): Promise<
     throw new CollectionError("Your Riven workspace changed during this check.", "unknown");
   }
   if (response?.status === 422 && (body?.code === "UNREADABLE_PAGE" || body?.code === "BLOCKED_PAGE")) {
-    await clearPendingSubmission(pendingKey, clientAttemptId).catch(() => undefined);
+    await confirmPendingSubmission(pendingKey, clientAttemptId).catch(() => undefined);
     if (body.code === "BLOCKED_PAGE") throw new CollectionError("The marketplace showed a challenge page.", "blocked");
     throw new CollectionError("Riven could not read a valid offer from this page.", "failed");
   }
   if (response?.status === 201 && typeof body?.observedAt === "string") {
-    await clearPendingSubmission(pendingKey, clientAttemptId).catch(() => undefined);
+    await confirmPendingSubmission(pendingKey, clientAttemptId).catch(() => undefined);
     return body;
   }
   return reconcilePage(workspace, clientAttemptId, pendingKey, body?.code === "ATTEMPT_ALREADY_RECORDED");
@@ -177,7 +177,11 @@ async function deliverAttempt(workspace: string, report: AttemptReport, attempte
 }
 
 export async function recordAttempt(action: CollectionAction, status: AttemptReport["status"], reason: string): Promise<string> {
-  if (action.resumed) return "The earlier page submission is still unconfirmed.";
+  if (action.reservation) {
+    const decision = await action.reservation.claimCaptureFailure().catch(() => "covered");
+    if (decision === "unconfirmed") return "The earlier page submission is still unconfirmed.";
+    if (decision === "covered") return "";
+  }
   const pageUrl = safeAttemptPageUrl(action.pageUrl);
   if (!pageUrl) return "The marketplace was not recognized.";
   const { workspace, clientAttemptId } = action;
@@ -201,7 +205,8 @@ export async function recordAttempt(action: CollectionAction, status: AttemptRep
 export async function reportFailedCheck(action: CollectionAction, error: unknown): Promise<string> {
   const message = error instanceof CollectionError ? error.message : "Chrome could not read the listing tab.";
   if (error instanceof CollectionError && error.outcome !== "capture-failed") return message;
-  return message + " " + await recordAttempt(action, "failed", message);
+  const report = await recordAttempt(action, "failed", message);
+  return report ? message + " " + report : message;
 }
 
 export async function flushPendingAttempts(workspace?: string): Promise<void> {

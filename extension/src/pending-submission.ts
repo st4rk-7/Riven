@@ -4,7 +4,15 @@ import { itemIdFromPageUrl, sourceOf } from "../../shared/offer-url.js";
 const PREFIX = "pending-page/";
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
-type PendingSubmission = { clientAttemptId: string; startedAt: number };
+// An absent phase means the submission may have reached Riven. This also
+// covers unresolved metadata written by earlier extension versions.
+type PendingSubmission = { clientAttemptId: string; startedAt: number; phase?: "capturing" | "confirmed" };
+
+type CollectionReservation = {
+  clientAttemptId: string;
+  close: () => Promise<void>;
+  claimCaptureFailure: () => Promise<"report" | "unconfirmed" | "covered">;
+};
 
 export function pendingSubmissionKey(api: string, workspace: string, pageUrl: string): string | null {
   const source = sourceOf(pageUrl);
@@ -13,45 +21,110 @@ export function pendingSubmissionKey(api: string, workspace: string, pageUrl: st
   return PREFIX + [api, workspace, source, itemId].map(encodeURIComponent).join("/");
 }
 
-function isActive(value: unknown, now: number): value is PendingSubmission {
+function isPendingSubmission(value: unknown): value is PendingSubmission {
   if (typeof value !== "object" || value === null) return false;
-  const { clientAttemptId, startedAt } = value as Partial<PendingSubmission>;
+  const { clientAttemptId, startedAt, phase } = value as Partial<PendingSubmission>;
   return typeof clientAttemptId === "string" && UUID.test(clientAttemptId)
     && typeof startedAt === "number" && Number.isSafeInteger(startedAt) && startedAt > 0
-    && now - startedAt < ATTEMPT_REPORT_TTL_MS && startedAt - now <= ATTEMPT_REPORT_FUTURE_SKEW_MS;
+    && (phase === undefined || phase === "capturing" || phase === "confirmed");
 }
 
-// Call with the listing's lock held so expiry cannot delete a replacement.
+function canDiscard(value: unknown, now: number): boolean {
+  return !isPendingSubmission(value) || value.phase === "confirmed"
+    || now - value.startedAt >= ATTEMPT_REPORT_TTL_MS || value.startedAt - now > ATTEMPT_REPORT_FUTURE_SKEW_MS;
+}
+
+function captureLockName(key: string, clientAttemptId: string): string {
+  return key + "/capture/" + clientAttemptId;
+}
+
+async function hasActiveCapture(name: string): Promise<boolean> {
+  const { held } = await navigator.locks.query();
+  return held?.some((lock) => lock.name === name) ?? false;
+}
+
+// Hold the listing's metadata lock while inspecting storage and capture locks.
 async function readActive(key: string): Promise<PendingSubmission | undefined> {
   const { [key]: value } = await chrome.storage.local.get(key);
-  if (isActive(value, Date.now())) return value;
+  if (isPendingSubmission(value) &&
+      (!canDiscard(value, Date.now()) || await hasActiveCapture(captureLockName(key, value.clientAttemptId)))) return value;
   if (value !== undefined) await chrome.storage.local.remove(key);
   return undefined;
 }
 
-export function readPendingSubmission(key: string): Promise<PendingSubmission | undefined> {
-  return navigator.locks.request(key, () => readActive(key));
-}
-
-export function reservePendingSubmission(key: string, clientAttemptId: string): Promise<string> {
+export function reservePendingSubmission(key: string): Promise<CollectionReservation> {
   return navigator.locks.request(key, async () => {
-    const current = await readActive(key);
-    if (current) return current.clientAttemptId;
-    await chrome.storage.local.set({ [key]: { clientAttemptId, startedAt: Date.now() } });
-    return clientAttemptId;
+    let current = await readActive(key);
+    if (!current) {
+      current = { clientAttemptId: crypto.randomUUID(), startedAt: Date.now(), phase: "capturing" };
+      await chrome.storage.local.set({ [key]: current });
+    }
+    const { clientAttemptId } = current;
+    const name = captureLockName(key, clientAttemptId);
+
+    // A shared lock lives as long as this collection, including in a popup.
+    // Chrome releases it if the popup or worker is destroyed.
+    let release!: () => void;
+    const captureDone = new Promise<void>((resolve) => { release = resolve; });
+    let held!: Promise<void>;
+    await new Promise<void>((resolve, reject) => {
+      held = navigator.locks.request(name, { mode: "shared" }, () => {
+        resolve();
+        return captureDone;
+      });
+      void held.catch(reject);
+    });
+
+    return {
+      clientAttemptId,
+      async close() {
+        release();
+        await held;
+        await navigator.locks.request(key, () => readActive(key));
+      },
+      async claimCaptureFailure() {
+        return navigator.locks.request(key, async () => {
+          const active = await readActive(key);
+          // Leave under the metadata lock so the last failed capture can report.
+          release();
+          await held;
+          if (active?.clientAttemptId !== clientAttemptId || active.phase === "confirmed") return "covered";
+          if (active.phase === undefined) return "unconfirmed";
+          if (await hasActiveCapture(name)) return "covered";
+          await chrome.storage.local.remove(key);
+          return "report";
+        });
+      },
+    };
   });
 }
 
-export function clearPendingSubmission(key: string, clientAttemptId: string): Promise<void> {
+// Mark that a request may reach Riven before sending it. A staggered capture
+// sees a confirmed result and can reconcile without posting its page again.
+export function preparePendingSubmission(key: string, clientAttemptId: string): Promise<boolean> {
   return navigator.locks.request(key, async () => {
     const current = await readActive(key);
-    if (current?.clientAttemptId === clientAttemptId) await chrome.storage.local.remove(key);
+    if (current?.clientAttemptId !== clientAttemptId) throw new Error("The collection reservation is missing.");
+    if (current.phase === "confirmed") return false;
+    if (current.phase === "capturing") {
+      await chrome.storage.local.set({ [key]: { clientAttemptId, startedAt: current.startedAt } });
+    }
+    return true;
+  });
+}
+
+export function confirmPendingSubmission(key: string, clientAttemptId: string): Promise<void> {
+  return navigator.locks.request(key, async () => {
+    const current = await readActive(key);
+    if (current?.clientAttemptId === clientAttemptId && current.phase !== "confirmed") {
+      await chrome.storage.local.set({ [key]: { ...current, phase: "confirmed" } });
+    }
   });
 }
 
 export async function prunePendingSubmissions(stored: Record<string, unknown>): Promise<void> {
   const now = Date.now();
   for (const [key, value] of Object.entries(stored)) {
-    if (key.startsWith(PREFIX) && !isActive(value, now)) await readPendingSubmission(key);
+    if (key.startsWith(PREFIX) && canDiscard(value, now)) await navigator.locks.request(key, () => readActive(key));
   }
 }
