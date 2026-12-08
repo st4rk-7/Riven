@@ -42,10 +42,11 @@ export type Product = {
 
 export const UNLINKED_ID = "unlinked";
 
-// Observations arrive newest first; the first one per listing is its current offer.
+// Observations arrive newest first. Prefer a collected reading over a discovery preview.
 // A listing is one source and item ID; its seller can change between observations.
 export function buildCatalog(products: ApiProduct[], observations: ApiObservation[]): Product[] {
   const offersByProduct = new Map<string, Map<string, Offer>>();
+  const previewOffers = new Set<Offer>();
   for (const o of observations) {
     const productKey = o.productId ?? UNLINKED_ID;
     const listingKey = `${o.source}|${o.itemId}`;
@@ -56,10 +57,10 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
     if (existing) {
       existing.history.unshift(point);
       existing.observationIds.push(o.id);
-      continue;
+      if (o.discoveryPreview || !previewOffers.delete(existing)) continue;
     }
-    listings.set(listingKey, {
-      id: o.trackingId ?? o.id,
+    const current: Offer = {
+      id: existing?.id ?? o.trackingId ?? o.id,
       seller: o.seller ?? "Unknown seller",
       productName: o.productName,
       url: offerUrl(o.source, o.itemId),
@@ -70,7 +71,7 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
       shippingCurrency: o.shippingCurrency,
       condition: o.condition,
       availability: o.availability,
-      matchStatus: o.matchStatus,
+      matchStatus: existing?.matchStatus ?? o.matchStatus,
       observedAt: o.observedAt,
       collectedVia: o.collectedVia,
       freshness: o.freshness,

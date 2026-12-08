@@ -395,6 +395,9 @@ readings for the listings they track, newest first. For a shared reading,
 `productId` and `matchStatus` belong to the signed-in retailer. Its optional
 `trackingId` is the retailer's observation ID for match and removal requests.
 Other retailers' tracking records, identifiers, and decisions stay private.
+Shared history includes eligible readings collected before the retailer began
+tracking. Discovery previews remain private, carry `discoveryPreview: true`,
+and are secondary to collected readings in the dashboard.
 
 Success: 200.
 

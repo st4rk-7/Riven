@@ -86,6 +86,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
     expect(obs[0].price).toBe("18.01");
     expect(obs[0].parse_rules).toMatchObject({ productName: "css:#productTitle", price: expect.stringMatching(/^css:#buybox /) });
 
+    const { rows: [reading] } = await database.query(
+      "SELECT is_public FROM listing_readings WHERE id = $1", [obs[0].listing_reading_id],
+    );
+    expect(reading.is_public).toBe(true);
+
     // Check attempt in DB
     const { rows: attempts } = await database.query(
       "SELECT * FROM attempts WHERE retailer_id = $1 AND product_id = $2",

@@ -60,6 +60,7 @@ export async function saveObservation(
   now = new Date(),
   // Which site rule read each field; null when the page was parsed outside the server.
   parseRules: MatchedRules | null = null,
+  publishReading = false,
 ): Promise<CollectedObservation> {
   const { rows: products } = await connection.query<LinkableProduct>(
     'SELECT id, name, brand, item_id AS "itemId" FROM products WHERE retailer_id = $1 ORDER BY id', [retailerId]);
@@ -71,13 +72,18 @@ export async function saveObservation(
       ORDER BY observed_at DESC, id LIMIT 1`,
     [retailerId, source, observation.itemId]);
   if (tracked) Object.assign(observation, tracked);
-  await connection.query(`INSERT INTO observations
+  const { rows: [saved] } = await connection.query<{ listing_reading_id: string }>(`INSERT INTO observations
     (id, retailer_id, product_id, item_id, product_name, price, currency, availability, seller,
       shipping_cost, shipping_currency, item_condition, source, observed_at, match_status, collected_via, parse_rules)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    RETURNING listing_reading_id`,
   [observation.id, retailerId, observation.productId, observation.itemId, observation.productName,
     observation.price, observation.currency, observation.availability, observation.seller,
     observation.shippingCost, observation.shippingCurrency, observation.condition,
     observation.source, observation.observedAt, observation.matchStatus, observation.collectedVia, parseRules]);
+  if (publishReading) {
+    await connection.query("UPDATE listing_readings SET is_public = true WHERE id = $1 AND NOT is_public",
+      [saved.listing_reading_id]);
+  }
   return observation;
 }
