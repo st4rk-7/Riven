@@ -398,6 +398,9 @@ Other retailers' tracking records, identifiers, and decisions stay private.
 Shared history includes eligible readings collected before the retailer began
 tracking. Discovery previews remain private, carry `discoveryPreview: true`,
 and are secondary to collected readings in the dashboard.
+When freshness is requested, an eligible shared reading counts as a successful
+check for the tracked listing. The failure streak counts only that retailer's
+failed or blocked attempts after the latest success.
 
 Success: 200.
 

@@ -4,6 +4,8 @@ import { hashPassword } from "better-auth/crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { buildApp } from "./app.js";
+import { buildCatalog } from "../web/data.js";
+import type { ApiObservation } from "../web/riven-api.js";
 import { recordAttempt } from "./attempts.js";
 import { deliverQueuedRegistrationEmail, registrationSecretCodec, type RegistrationEmail } from "./registration-mail.js";
 // @ts-expect-error The standalone migration runner is JavaScript.
@@ -758,6 +760,115 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
     expect(await freshness()).toMatchObject({ lastCheckedAt: attemptedAt, lastSuccessfulAt: attemptedAt,
       consecutiveFailures: 0, checkStatus: "healthy" });
     expect((await read("/api/v1/attempts")).map(({ id }) => id)).toEqual([...ids].reverse().concat(delayed.json().id));
+  });
+
+  test("shares readings only with retailers tracking the listing and keeps their decisions private", async () => {
+    const [owner, follower] = [await login(a), await login(b)];
+    const itemId = String(BigInt(`0x${randomUUID().replaceAll("-", "")}`) % 900000000000n + 100000000000n);
+    const source = "eBay US";
+    const pageUrl = `https://www.ebay.com/itm/${itemId}`;
+    const html = readFileSync(new URL("./sources/fixtures/ebay-buy-it-now.html", import.meta.url), "utf8")
+      .replaceAll("327469082563", itemId);
+    const sharedApp = buildApp({ logger: false, database, authentication: config,
+      sharedReadingRetailerIds: new Set([a.retailer]) });
+    async function track(retailer: string, product: string, status: "confirmed" | "unverified", observedAt: string) {
+      const { rows: [row] } = await database.query<{ id: string }>(
+        `INSERT INTO observations (retailer_id, product_id, item_id, product_name, source, availability,
+                                   match_status, collected_via, observed_at)
+         VALUES ($1, $2, $3, 'Shared test listing', $4, 'unknown', $5, 'crawler', $6)
+         RETURNING id`, [retailer, product, itemId, source, status, observedAt],
+      );
+      return row.id;
+    }
+    async function history(cookie: string, includeFreshness = false) {
+      const response = await sharedApp.inject({ url: "/api/v1/observations" + (includeFreshness ? "?includeFreshness=true" : ""),
+        headers: headers(cookie) });
+      expect(response.statusCode).toBe(200);
+      return response.json<ApiObservation[]>()
+        .filter((reading) => reading.itemId === itemId);
+    }
+    const decide = (cookie: string, id: string) => sharedApp.inject({ method: "PATCH",
+      url: `/api/v1/observations/${id}`, headers: headers(cookie), payload: { matchStatus: "mismatch" } });
+    const sendPage = (cookie: string, capture: string) => sharedApp.inject({
+      method: "POST", url: "/api/v1/pages", headers: headers(cookie), payload: { pageUrl, html: capture },
+    });
+    try {
+      const ownerTracking = await track(a.retailer, a.product, "confirmed", "2025-01-01T00:00:00Z");
+      const oldTracking = await track(b.retailer, b.product, "unverified", "2025-01-01T00:00:00Z");
+      const fail = (retailer: typeof a, observedAt: string) => recordAttempt(database, retailer.retailer, {
+        productId: retailer.product, itemId, source, status: "failed", reason: "Fixture check failed",
+      }, observedAt);
+      await fail(b, "2025-01-01T01:00:00Z");
+      await fail(b, "2025-01-01T02:00:00Z");
+      expect((await history(follower, true))[0].freshness).toMatchObject({
+        checkStatus: "failing", consecutiveFailures: 2, lastSuccessfulAt: null, isStale: true,
+      });
+      await database.query("DELETE FROM observations WHERE id = $1", [oldTracking]);
+
+      const submitted = await sendPage(owner, html);
+      expect(submitted.statusCode).toBe(201);
+      const ownerReading = submitted.json<ApiObservation>();
+      expect(ownerReading).toMatchObject({ productId: a.product, price: "925.00", matchStatus: "confirmed" });
+      expect(await history(follower)).toEqual([]);
+
+      const lateTrackingTime = new Date(Date.parse(ownerReading.observedAt) + 1).toISOString();
+      const followerTracking = await track(b.retailer, b.product, "unverified", lateTrackingTime);
+      const basicHistory = await history(follower);
+      expect(basicHistory[0]).not.toHaveProperty("freshness");
+      const followerHistory = await history(follower, true);
+      expect(followerHistory[0]).toMatchObject({ id: followerTracking, discoveryPreview: true });
+      expect(followerHistory[0].freshness).toMatchObject({
+        lastCheckedAt: ownerReading.observedAt, lastSuccessfulAt: ownerReading.observedAt,
+        consecutiveFailures: 0, checkStatus: "healthy", isStale: false,
+      });
+      const shared = followerHistory[1];
+      expect(shared).toMatchObject({ trackingId: followerTracking, productId: b.product, price: "925.00", matchStatus: "unverified" });
+      expect(shared.id).not.toBe(ownerReading.id);
+      expect(shared).not.toHaveProperty("retailerId");
+      expect(shared).not.toHaveProperty("ownPrice");
+      expect((await history(owner)).map((reading) => reading.id)).toEqual([ownerReading.id, ownerTracking]);
+
+      const product = { id: b.product, name: "Follower product", brand: "", itemId, ownPrice: null, ownCurrency: null };
+      expect(buildCatalog([product], followerHistory)[0].offers[0])
+        .toMatchObject({ id: followerTracking, matchStatus: "unverified", price: "925.00", availability: "in_stock",
+          freshness: { lastSuccessfulAt: ownerReading.observedAt, checkStatus: "healthy", isStale: false } });
+
+      const afterShare = new Date(Date.parse(ownerReading.observedAt) + 2).toISOString();
+      await fail(b, afterShare);
+      expect((await history(follower, true))[0].freshness).toMatchObject({
+        lastCheckedAt: afterShare, lastSuccessfulAt: ownerReading.observedAt, consecutiveFailures: 1, checkStatus: "retrying",
+      });
+      expect((await history(owner, true))[0].freshness).toMatchObject({ consecutiveFailures: 0, checkStatus: "healthy" });
+
+      const ordinaryCapture = await sendPage(follower, html.replaceAll("925.0", "930.0"));
+      expect(ordinaryCapture.statusCode).toBe(201);
+      expect((await history(follower)).some((reading) => reading.price === "930.00")).toBe(true);
+      expect((await history(owner)).some((reading) => reading.price === "930.00")).toBe(false);
+
+      const manual = await sharedApp.inject({ method: "POST", url: "/api/v1/observations", headers: headers(owner),
+        payload: { ...offer, pageUrl, itemId, price: "29.99", currency: "USD" } });
+      expect(manual.statusCode).toBe(201);
+      expect((await history(owner)).some((reading) => reading.price === "29.99")).toBe(true);
+      expect((await history(follower)).some((reading) => reading.price === "29.99")).toBe(false);
+
+      const { rows: [stored] } = await database.query(
+        `SELECT count(*)::int AS readings FROM listing_readings
+          WHERE source = $1 AND item_id = $2 AND is_public`, [source, itemId],
+      );
+      expect(stored.readings).toBe(1);
+      expect((await decide(follower, ownerTracking)).statusCode).toBe(404);
+      expect((await decide(follower, shared.id)).statusCode).toBe(404);
+      const currentFollowerTracking = (await history(follower))[0].id;
+      expect((await decide(follower, currentFollowerTracking)).statusCode).toBe(200);
+      expect((await history(follower)).some((reading) => reading.price === "925.00")).toBe(false);
+      expect((await history(owner)).find((reading) => reading.id === ownerReading.id))
+        .toMatchObject({ matchStatus: "confirmed" });
+    } finally {
+      await database.query("DELETE FROM attempts WHERE source = $1 AND item_id = $2", [source, itemId]);
+      await database.query("DELETE FROM observations WHERE source = $1 AND item_id = $2", [source, itemId]);
+      await database.query("DELETE FROM listing_readings WHERE source = $1 AND item_id = $2", [source, itemId]);
+      await sharedApp.close();
+    }
   });
 
   test("rate-limits sign-ins even when a client spoofs forwarding headers", async () => {

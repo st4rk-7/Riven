@@ -51,6 +51,16 @@ test("keeps valid history and price gaps when the latest stale point is omitted"
   expect(chartSeries(chartHistory(offer))).toEqual([{ currency: "USD", points: [usd, gap] }]);
 });
 
+test("keeps a collected reading ahead of a newer discovery preview without charting the stale price", () => {
+  const preview = { ...observation, id: "preview", observedAt: "2026-01-02T10:00:00.000Z",
+    price: null, discoveryPreview: true };
+  const [group] = buildCatalog([], [preview, observation, { ...observation, id: "prior", observedAt: prior, price: "18.00" }]);
+  const [offer] = group.offers;
+  expect(offer).toMatchObject({ id: "preview", price: "25.00", freshness });
+  expect(offer.observationIds).toEqual(["preview", "latest", "prior"]);
+  expect(chartHistory(offer)).toEqual([{ observedAt: prior, price: 18, currency: "GBP" }]);
+});
+
 test("expires open offers at their own deadlines and updates the chart", () => {
   const firstDeadline = Date.parse(freshness.staleAt);
   const laterStaleAt = "2026-01-02T22:00:00.000Z";

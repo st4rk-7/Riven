@@ -6,7 +6,7 @@ export { offerUrl } from "../shared/offer-url.js";
 export type Availability = ApiObservation["availability"];
 export type MatchStatus = ApiObservation["matchStatus"];
 
-export type PricePoint = { observedAt: string; price: number | null; currency: string | null };
+export type PricePoint = { observedAt: string; price: number | null; currency: string | null; discoveryPreview?: true };
 
 // One competitor listing: its newest observation plus every earlier one.
 export type Offer = {
@@ -52,7 +52,8 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
     const listingKey = `${o.source}|${o.itemId}`;
     const listings = offersByProduct.get(productKey) ?? new Map<string, Offer>();
     offersByProduct.set(productKey, listings);
-    const point = { observedAt: o.observedAt, price: o.price === null ? null : Number(o.price), currency: o.currency };
+    const point: PricePoint = { observedAt: o.observedAt, price: o.price === null ? null : Number(o.price),
+      currency: o.currency, ...(o.discoveryPreview ? { discoveryPreview: true } : {}) };
     const existing = listings.get(listingKey);
     if (existing) {
       existing.history.unshift(point);
@@ -75,9 +76,11 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
       observedAt: o.observedAt,
       collectedVia: o.collectedVia,
       freshness: o.freshness,
-      history: [point],
-      observationIds: [o.id],
-    });
+      history: existing?.history ?? [point],
+      observationIds: existing?.observationIds ?? [o.id],
+    };
+    if (o.discoveryPreview) previewOffers.add(current);
+    listings.set(listingKey, current);
   }
 
   const catalog: Product[] = products.map((p) => ({
@@ -116,7 +119,9 @@ export function applyFreshnessDeadlines(products: Product[], now: number): { ite
 }
 
 export function chartHistory(offer: Pick<Offer, "history" | "freshness">): PricePoint[] {
-  return offer.freshness?.isStale ? offer.history.slice(0, -1) : offer.history;
+  const collected = offer.history.filter((point) => !point.discoveryPreview);
+  const history = collected.length ? collected : offer.history;
+  return offer.freshness?.isStale ? history.slice(0, -1) : history;
 }
 
 export function chartSeries(history: PricePoint[]): { currency: string; points: PricePoint[] }[] {

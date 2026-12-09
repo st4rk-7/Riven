@@ -71,6 +71,15 @@ history, but none of those synthetic test records.
   Equal event times use the database recording order. A one-time stable
   backfill assigns values to existing rows whose original insertion order
   is unavailable.
+- Migration 016 backfills a shared reading reference for each existing
+  observation. Identical payloads for the same source, item ID and observation
+  time reuse one shared record. Tracking, product links and match decisions stay
+  retailer-owned.
+- Migration 017 permits publication of server-collected product-page readings,
+  including historical crawler readings with parser provenance. For browser
+  captures, configure trusted contributors with the comma-separated retailer
+  IDs in `RIVEN_SHARED_READING_RETAILER_IDS`. Ordinary extension submissions,
+  discovery previews and historical extension readings remain private.
 - An observation or attempt may have product_id NULL. Its retailer_id remains
   required. This preserves ownership for unmatched and failed collection.
 - Composite foreign keys reject linking a retailer's observation or attempt to
@@ -103,13 +112,12 @@ workspace. Its legacy fallback uses the latest observation time to determine
 the stale deadline when there is no listing-level successful check. It leaves the
 last-success timestamp empty in that case.
 
-Under RIV-44, source and item ID identify the shared public reading. The
-shared reading will supply the price, currency, stock, condition, shipping,
-seller and most recent successful-check time used to calculate stale status.
-Keep attempts, failure reasons and streaks, tracked products, match decisions
-and alerts scoped to the retailer. A browser, authentication or network
-failure belongs to its own workspace. Existing scheduling and claim rules
-continue to govern which clients collect readings.
+RIV-44 shares eligible readings by source and item ID for each listing a
+retailer tracks. A newer shared reading advances that offer's last successful
+check and stale deadline. Only the retailer's own failures after that success
+count toward the failure streak. Tracking, match decisions, attempts, failure
+reasons and alerts remain scoped to the retailer. Existing scheduling and claim
+rules continue to govern which clients collect readings.
 
 ## Server and browser configuration
 
