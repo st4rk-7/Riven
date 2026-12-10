@@ -1,132 +1,179 @@
-// Port of Cal.diy apps/web/modules/shell (Shell.tsx, SideBar.tsx, navigation/*,
-// user-dropdown/UserDropdown.tsx). Markup and classes are kept as in the source;
-// only Next.js, session, i18n and analytics wiring is removed.
-import { ChevronDownIcon } from "lucide-react";
-import type { ReactNode } from "react";
+// Adapted from Cal.diy's shell, sidebar, and navigation for the Riven workspace.
+import { AlertDialog } from "@base-ui/react/alert-dialog";
+import { useRef, useState, type ReactNode } from "react";
 
 import classNames from "./classNames";
 import { Icon, type IconName } from "./Icon";
 
-export type NavItem = { name: string; icon: IconName; current?: boolean; onClick?: () => void };
+export type NavItem = { name: string; icon: IconName; href: string; current?: boolean; onClick?: () => void };
+export type SignOutSessionStatus = "active" | "ended" | "unknown";
+
+const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--riven-blue-deep)]";
+const navigationTarget = "min-h-11 min-w-11";
+const activeNav = "aria-[current=page]:bg-emphasis aria-[current=page]:font-semibold aria-[current=page]:text-emphasis";
+const secondaryControl = classNames(
+  navigationTarget, focusRing,
+  "rounded-md border border-subtle px-3 py-2 text-sm text-default hover:bg-emphasis",
+);
 
 function NavigationItem({ item }: { item: NavItem }) {
   return (
     <a
-      href="#"
-      onClick={(e) => {
-        e.preventDefault();
-        item.onClick?.();
+      href={item.href}
+      onClick={(event) => {
+        if (item.onClick && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          item.onClick();
+        }
       }}
       aria-label={item.name}
       aria-current={item.current ? "page" : undefined}
       className={classNames(
-        "todesktop:py-[7px] text-default group flex items-center rounded-md px-2 py-1.5 text-sm font-medium transition",
-        "[&[aria-current='page']]:bg-emphasis",
-        "[&[aria-current='page']]:text-emphasis mt-0.5 text-sm md:justify-center lg:justify-start",
-        "hover:bg-subtle hover:text-emphasis"
+        navigationTarget, focusRing, activeNav,
+        "flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-default hover:bg-subtle hover:text-emphasis motion-safe:transition-colors",
       )}>
       <Icon
         name={item.icon}
-        className="h-4 w-4 shrink-0 aria-[aria-current='page']:text-inherit lg:ltr:mr-2 lg:rtl:ml-2"
+        className="size-4 shrink-0"
         aria-hidden="true"
       />
-      <span className="hidden w-full justify-between truncate text-ellipsis lg:flex">{item.name}</span>
+      <span>{item.name}</span>
     </a>
   );
 }
 
-function UserDropdown({ name, onSignOut }: { name: string; onSignOut?: () => void }) {
+function SignOutButton() {
   return (
-    <button
-      type="button"
-      onClick={onSignOut}
-      title="Sign out"
-      className="hover:bg-emphasis group mx-0 flex w-full cursor-pointer appearance-none items-center rounded-full px-2 py-1.5 text-left outline-none transition focus:outline-none focus:ring-0 md:rounded-none lg:rounded">
-      <span className="relative h-5 w-5 shrink-0 rounded-full ltr:mr-2 rtl:ml-2">
-        <span className="bg-emphasis text-emphasis flex h-5 w-5 items-center justify-center overflow-hidden rounded-full text-[10px] font-medium">
-          {name.charAt(0)}
-        </span>
-
-      </span>
-      <span className="flex grow items-center gap-2">
-        <span className="w-24 shrink-0 text-sm leading-none">
-          <span className="text-emphasis block truncate py-0.5 font-medium leading-normal">{name}</span>
-        </span>
-        <ChevronDownIcon
-          className="group-hover:text-subtle text-muted h-4 w-4 shrink-0 transition rtl:mr-4"
-          aria-hidden="true"
-        />
-      </span>
-    </button>
+    <AlertDialog.Trigger
+      className={classNames(
+        secondaryControl,
+        "border-[color:var(--riven-blue-deep)] bg-white hover:bg-[var(--riven-blue-mist)] active:bg-emphasis",
+      )}
+    >
+      Sign out
+    </AlertDialog.Trigger>
   );
 }
 
-function SideBar({
-  userName,
+function SignOutDialog({
+  children,
+  onSignOut,
+  onCheckSignOutSession,
+}: Pick<ShellProps, "children" | "onSignOut" | "onCheckSignOutSession">) {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const inFlight = useRef(false);
+  const [pending, setPending] = useState<"sign-out" | "check-session" | null>(null);
+  const [feedback, setFeedback] = useState<{ message: string; canCheck: boolean } | null>(null);
+  const status = pending === "sign-out" ? "Signing out…" : pending === "check-session" ? "Checking session…" : "";
+
+  async function submit(action: NonNullable<typeof pending>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(action);
+
+    try {
+      let timedOut = false;
+      if (action === "sign-out") {
+        try {
+          await onSignOut();
+          return;
+        } catch (error) {
+          timedOut = error instanceof DOMException && error.name === "TimeoutError";
+        }
+      }
+
+      setPending("check-session");
+      const session = await onCheckSignOutSession();
+      if (session === "ended") return;
+
+      const prefix = timedOut ? "The sign-out request timed out. " : "";
+      setFeedback({
+        message: prefix + (session === "unknown"
+          ? "We couldn't verify your session. Check again or retry signing out."
+          : "We couldn't confirm that you were signed out. Try again."),
+        canCheck: session === "unknown",
+      });
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+    }
+  }
+
+  return (
+    <AlertDialog.Root
+      onOpenChange={(open, details) => {
+        // Dismissing after submission cannot undo the server request.
+        if (!open && inFlight.current) details.cancel();
+        if (open) setFeedback(null);
+      }}
+    >
+      {children}
+      <AlertDialog.Portal>
+        <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />
+        <AlertDialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4">
+          <AlertDialog.Popup initialFocus={cancelRef} className="w-full max-w-md rounded-xl border border-subtle bg-default p-5 text-default shadow-lg sm:p-6">
+            <AlertDialog.Title className="text-lg font-semibold text-emphasis">Sign out of Riven?</AlertDialog.Title>
+            <AlertDialog.Description className="mt-2 text-sm">Are you sure you want to sign out?</AlertDialog.Description>
+            {!pending && feedback && <p role="alert" className="mt-3 text-sm text-error">{feedback.message}</p>}
+            <p role="status" className={pending === "check-session" ? "mt-3 text-sm" : "sr-only"}>{status}</p>
+            <div className="mt-5 flex flex-wrap justify-end gap-3">
+              <AlertDialog.Close
+                ref={cancelRef}
+                disabled={pending !== null}
+                className={classNames(secondaryControl, "disabled:opacity-50")}
+              >
+                {feedback ? "Close" : "Cancel"}
+              </AlertDialog.Close>
+              {feedback?.canCheck && (
+                <button
+                  type="button"
+                  aria-disabled={pending !== null}
+                  onClick={() => void submit("check-session")}
+                  className={secondaryControl}
+                >
+                  Check session again
+                </button>
+              )}
+              <button
+                type="button"
+                aria-disabled={pending !== null}
+                onClick={() => void submit("sign-out")}
+                className={classNames(
+                  navigationTarget, focusRing,
+                  "rounded-md bg-brand-default px-3 py-2 text-sm font-semibold text-brand enabled:hover:bg-brand-emphasis aria-disabled:cursor-wait",
+                )}
+              >
+                {pending === "sign-out" ? status : "Yes, sign out"}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Viewport>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
+  );
+}
+
+function WorkspaceNavigation({
   nav,
   bottomNav,
-  onSignOut,
 }: {
-  userName: string;
   nav: NavItem[];
   bottomNav: NavItem[];
-  onSignOut?: () => void;
 }) {
   return (
-    <div className="relative">
-      <aside
-        style={{ maxHeight: "calc(100vh - 0px)", top: "0px" }}
-        className={classNames(
-          "fixed left-0 hidden h-full w-14 flex-col overflow-y-auto overflow-x-hidden border-black/10 border-r bg-[var(--riven-blue-mist)] md:sticky md:flex lg:w-56 lg:px-3",
-          "max-h-screen"
-        )}>
-        <div className="flex h-full flex-col justify-between py-3 lg:pt-4">
-          <header className="items-center justify-between md:hidden lg:flex">
-            <div className="w-full">
-              <span className="hidden lg:inline">
-                <UserDropdown name={userName} onSignOut={onSignOut} />
-              </span>
-            </div>
-
-          </header>
-          <nav className="mt-2 flex-1 md:px-2 lg:mt-4 lg:px-0">
-            {nav.map((item) => (
-              <NavigationItem key={item.name} item={item} />
-            ))}
-          </nav>
+    <nav
+      aria-label="Workspace navigation"
+      className="flex shrink-0 flex-wrap justify-between gap-2 border-b border-subtle bg-cal-muted px-4 py-2 lg:sticky lg:top-16 lg:h-[calc(100dvh_-_var(--spacing)*16)] lg:w-44 lg:flex-col lg:flex-nowrap lg:overflow-y-auto lg:border-r lg:border-b-0 lg:bg-[var(--riven-blue-mist)] lg:px-3 lg:py-4"
+    >
+      <div className="flex flex-wrap gap-2 lg:flex-col">
+        {nav.map((item) => <NavigationItem key={item.name} item={item} />)}
+      </div>
+      {bottomNav.length > 0 && (
+        <div className="flex flex-wrap gap-2 lg:flex-col">
+          {bottomNav.map((item) => <NavigationItem key={item.name} item={item} />)}
         </div>
-
-        <div className="md:px-2 md:pb-4 lg:p-0">
-          {bottomNav.map((item, index) => (
-            <a
-              key={item.name}
-              href="#"
-              onClick={(e) => {
-                e.preventDefault();
-                item.onClick?.();
-              }}
-              aria-label={item.name}
-              className={classNames(
-                "text-left",
-                "justify-right group flex items-center rounded-xl px-2 py-1.5 font-medium text-default text-sm transition [&[aria-current='page']]:bg-emphasis",
-                "mt-0.5 w-full text-sm [&[aria-current='page']]:text-emphasis",
-                "hover:bg-subtle hover:text-emphasis",
-                index === 0 && "mt-3"
-              )}>
-              <Icon
-                name={item.icon}
-                className="h-4 w-4 shrink-0 ml-3 md:mx-auto lg:ltr:mr-2 lg:rtl:ml-2"
-                aria-hidden="true"
-              />
-              <span className="hidden w-full justify-between lg:flex">
-                <div className="flex">{item.name}</div>
-              </span>
-            </a>
-          ))}
-          <div className="mb-4" />
-        </div>
-      </aside>
-    </div>
+      )}
+    </nav>
   );
 }
 
@@ -135,26 +182,26 @@ export type ShellProps = {
   subtitle?: ReactNode;
   CTA?: ReactNode;
   children: ReactNode;
-  userName: string;
   nav: NavItem[];
   bottomNav: NavItem[];
-  onSignOut?: () => void;
+  onSignOut: () => Promise<void>;
+  onCheckSignOutSession: () => Promise<SignOutSessionStatus>;
 };
 
 function ShellMain(props: ShellProps) {
   return (
     <>
       {props.heading && (
-        <div className="bg-default sticky top-0 z-10 mb-4 md:mb-6 lg:mb-8">
-          <header className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
-            <div className="min-w-0 flex-1">
+        <div className="mb-4 bg-default md:mb-6 lg:sticky lg:top-16 lg:z-10 lg:mb-8">
+          <header className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-[1_1_var(--container-sm)]">
               {/* Same display face as the landing page headlines */}
-              <h1 className="font-['Instrument_Serif',Georgia,serif] break-words text-[34px] font-normal leading-[1.1] tracking-[-0.01em] text-[var(--riven-blue-deep)] md:text-[40px]">
+              <h1 className="font-['Instrument_Serif',Georgia,serif] break-words text-3xl font-normal leading-tight tracking-[-0.01em] text-[var(--riven-blue-deep)] md:text-4xl">
                 {props.heading}
               </h1>
               {props.subtitle && <p className="text-default mt-1 text-sm">{props.subtitle}</p>}
             </div>
-            {props.CTA && <div className="relative shrink-0">{props.CTA}</div>}
+            {props.CTA && <div className="max-w-full shrink-0">{props.CTA}</div>}
           </header>
         </div>
       )}
@@ -164,48 +211,40 @@ function ShellMain(props: ShellProps) {
 }
 
 export default function Shell(props: ShellProps) {
+  const mainContent = useRef<HTMLElement>(null);
   return (
     <div className="flex min-h-screen flex-col">
       <a
         href="#main-content"
+        onClick={(event) => {
+          if (!mainContent.current) return;
+          event.preventDefault();
+          mainContent.current.focus();
+        }}
         className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:z-50 focus:rounded focus:bg-default focus:p-2 focus:text-default"
       >
         Skip to main content
       </a>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle bg-cal-muted p-3 lg:hidden">
-        <nav aria-label="Compact navigation" className="flex flex-wrap gap-2">
-          {props.nav.filter((item) => item.onClick).map((item) => (
-            <button
-              key={item.name}
-              type="button"
-              onClick={item.onClick}
-              aria-current={item.current ? "page" : undefined}
-              className="rounded-md border border-subtle bg-default px-3 py-2 text-sm text-emphasis focus-visible:outline-2 focus-visible:outline-offset-2"
-            >
-              {item.name}
-            </button>
-          ))}
-        </nav>
-        {props.onSignOut && (
-          <button
-            type="button"
-            onClick={props.onSignOut}
-            className="rounded-md border border-subtle px-3 py-2 text-sm text-default focus-visible:outline-2 focus-visible:outline-offset-2"
-          >
-            Sign out
-          </button>
-        )}
-      </div>
-      <div className="flex flex-1" data-testid="dashboard-shell">
-        <SideBar userName={props.userName} nav={props.nav} bottomNav={props.bottomNav} onSignOut={props.onSignOut} />
-        <div className="flex w-0 flex-1 flex-col">
-          <main id="main-content" tabIndex={-1} className="bg-default relative z-0 flex-1 focus:outline-none">
-            <div className="max-w-full p-2 sm:p-4 lg:p-6">
+      <SignOutDialog onSignOut={props.onSignOut} onCheckSignOutSession={props.onCheckSignOutSession}>
+        <header
+          aria-label="Riven workspace"
+          className="sticky top-0 z-20 grid h-16 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-subtle bg-[var(--riven-blue-mist)] px-4 lg:px-6"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <img src="/icon.png" alt="" width={32} height={32} className="size-8 shrink-0 rounded-md" />
+            <span className="text-sm font-semibold text-emphasis">Riven</span>
+          </div>
+          <SignOutButton />
+        </header>
+        <div className="flex flex-1 flex-col lg:flex-row" data-testid="dashboard-shell">
+          <WorkspaceNavigation nav={props.nav} bottomNav={props.bottomNav} />
+          <main ref={mainContent} id="main-content" tabIndex={-1} className="relative z-0 min-w-0 flex-1 bg-default focus:outline-none">
+            <div className="mx-auto w-full max-w-6xl p-4 lg:p-6">
               <ShellMain {...props} />
             </div>
           </main>
         </div>
-      </div>
+      </SignOutDialog>
     </div>
   );
 }

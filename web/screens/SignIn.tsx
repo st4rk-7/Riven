@@ -6,12 +6,15 @@ import { Field, FieldLabel } from "@coss/ui/components/field";
 import { Input } from "@coss/ui/components/input";
 
 // onSignIn resolves to an error message, or null when signed in.
-export function SignIn({ onSignIn, onSignUp, notice }: {
+export function SignIn({ onSignIn, onSignUp, notice, focusEmail = false }: {
   onSignIn: (email: string, password: string) => Promise<string | null>;
   onSignUp: (retailerName: string, email: string, password: string) => Promise<string | null>;
   notice?: string | null;
+  focusEmail?: boolean;
 }) {
-  const [registering, setRegistering] = useState(() => new URLSearchParams(window.location.search).get("signup") === "1");
+  const [registering, setRegistering] = useState(() =>
+    !focusEmail && new URLSearchParams(window.location.search).get("signup") === "1",
+  );
   const [retailerName, setRetailerName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -61,6 +64,7 @@ export function SignIn({ onSignIn, onSignUp, notice }: {
               <FieldLabel>Email</FieldLabel>
               <Input 
                 type="email" 
+                autoFocus={focusEmail && !registering}
                 size="lg" 
                 className="rounded-xl border-black/10 bg-white shadow-none" 
                 autoComplete="username" 

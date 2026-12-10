@@ -14,7 +14,7 @@ Riven shows what your competitors charge for the products you sell, and whether 
 1. Open https://riven.sbs/app.
 2. Enter your email and password, then select **Sign in**.
 
-You see only your own products and offers. To sign out, select your name at the top of the screen (**Sign out**).
+You see only your own products and offers. The Riven logo and name are on the left of the header. To sign out, select **Sign out** on the right, then select **Yes, sign out**. Choose **Cancel** or press Escape before confirming to return to your workspace. If Riven cannot confirm the result, follow the dialog prompt to check your session again or retry sign-out.
 
 ## 3. Add a product
 
@@ -40,6 +40,8 @@ Each offer has a match label:
 | Mismatch | A different product | Nothing; it is not compared |
 
 For an unverified offer, open it. Under **Is this the same product as yours?**, select **Confirm match** or **Not the same**. Use **View on** (the store's name) to check the listing first.
+
+On an offer's detail screen, select **Back to offers** to return to that product's competitor offers.
 
 To take an offer off your list, select **Remove offer**. To stop tracking a whole product, select **Delete product**; this also deletes its history.
 

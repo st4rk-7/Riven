@@ -46,8 +46,14 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, method: "GET" | "POST" | "PATCH" | "DELETE" = "GET", body?: unknown): Promise<T> {
+async function request<T>(
+  path: string,
+  method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
+  body?: unknown,
+  options?: Pick<RequestInit, "cache" | "signal">,
+): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
+    ...options,
     method,
     credentials: "include",
     // Fastify rejects an empty body sent as JSON, so only label requests that carry one.
@@ -63,12 +69,12 @@ async function request<T>(path: string, method: "GET" | "POST" | "PATCH" | "DELE
 }
 
 export const api = {
-  me: () => request<Session>("/auth/me"),
+  me: (signal?: AbortSignal) => request<Session>("/auth/me", "GET", undefined, { cache: "no-store", signal }),
   signIn: (email: string, password: string) => request<Session>("/auth/sign-in", "POST", { email, password }),
   signUp: (retailerName: string, email: string, password: string) =>
     request<{ message: string }>("/auth/sign-up", "POST", { retailerName, email, password }),
   verifySignUp: (token: string) => request<Session>("/auth/verify-sign-up", "POST", { token }),
-  signOut: () => request<void>("/auth/sign-out", "POST"),
+  signOut: (signal: AbortSignal) => request<void>("/auth/sign-out", "POST", undefined, { signal }),
   products: () => request<{ products: ApiProduct[] }>("/products").then((r) => r.products),
   createProduct: (input: NewProductInput) => request<ApiProduct>("/products", "POST", input),
   observations: () => request<ApiObservation[]>("/observations?includeFreshness=true"),

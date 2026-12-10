@@ -69,6 +69,26 @@ Run on the live site (https://riven.sbs/app) or locally before a demo or release
 | M9 | A second retailer account sees none of the first account's data | NFR-01 |
 | M10 | Send a page with the extension. On capture or submit failure, the popup shows a safe status and allows retry. A lost response shows an unconfirmed result while the page can still save. When connected again, queued capture-failure reports stay in their original workspace and each action settles once. | FR-06, NFR-01, NFR-02 |
 
+### RIV-48 workspace navigation and sign-out
+
+Use the local Playwright environment and a throwaway retailer. These checks apply to FR-01, NFR-01, and NFR-06.
+
+| Check | Expected result |
+| --- | --- |
+| Responsive workspace shell | Check 320, 360, 375, 390, 430, 544, 630, 639, 640, 641, 767, 768, 769, 1023, 1024, 1025, 1280, 1440, and 1920 CSS px with long workspace, product, and offer names. The existing logo and Riven wordmark stay left, Sign out stays right, and all three are vertically centered in the 64 px header. The workspace name stays in the authenticated session and is absent from the header. The 176 px desktop sidebar keeps Products visible and aligned. One keyboard-reachable Products link keeps its icon and uses `aria-current="page"` on its list. Shell controls have at least 44 × 44 CSS px targets. Titles and actions fit without horizontal overflow on short mobile viewports, and wide content stays within the shared maximum width. |
+| Keyboard navigation, motion, and history | Focus is visible, Sign out has distinct resting, hover, and pressed states, and shared navigation transitions stop under reduced motion. The skip link focuses main content without adding a history entry. Offer detail refresh, Back, Forward, and the Back to offers fallback work. |
+| Confirm or dismiss sign-out | The same Sign out button opens the named alert dialog on all layouts. Cancel has initial focus. Tab and Shift+Tab stay in the dialog. Cancel and Escape send zero POSTs and return focus to the original trigger, including when the open dialog is resized between 1023 and 1024 CSS px in both directions at a 500 px viewport height. Confirmation sends one request and shows pending feedback. |
+| Request failure and timeout | Abort a request before it reaches the server and hold another until the client timer expires. A fresh session check resolves the result when available. If the check fails, the dialog explains the uncertainty and offers another check or a retry. |
+| Successful retry or lost response after server success | Verify a normal sign-out and separately withhold the response after the real server revokes the session. A fresh check returning 401 returns the user to sign-in. Protected Products returns 401, and Email receives focus only on the return from sign-out. |
+
+Run `npm run typecheck` and `npm run test:e2e`. The E2E command builds the production web app before launching Chromium. Record the commands and actual results in the pull request.
+
+On 2026-12-11, the shared-header build passed TypeScript and all eight Chromium tests. The automated checks used long names, verified keyboard navigation and focus restoration in both resize directions, and retained the existing sign-out recovery coverage. A separate Chromium walkthrough resized Products, Add Product, Competitor Offers, and offer detail through all 19 widths without refreshing or finding page-level horizontal overflow. The offer detail at 320 px placed its title above the Back to offers action.
+
+On 2026-12-11, the final header cleanup passed TypeScript, the production build, and all eight Chromium tests. AT-004 verified the subtitle was absent, the same retailer name and ID were returned by the session API, the logo and controls were centered at all 19 widths, and the 176 px desktop sidebar aligned with the main content. AT-003 still passed its two-account isolation checks. A local browser walkthrough checked Products and offer detail at the same widths. The configured font CDN was blocked in that browser, so the walkthrough used fallback fonts.
+
+Physical-device testing remains outstanding. The production build still emits Vite's existing bundle-size warning.
+
 ## 7. Requirement coverage
 
 | Requirement | Automated tests | Manual | Gap |
