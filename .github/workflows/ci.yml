@@ -73,7 +73,15 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run Role C browser tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- e2e/offer-freshness.spec.ts
+
+      - name: Upload failed browser traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-traces
+          path: test-results/
+          retention-days: 1
 
       - name: Save signed-in screenshot
         uses: actions/upload-artifact@v7

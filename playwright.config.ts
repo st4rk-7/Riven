@@ -16,8 +16,8 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
     baseURL,
     serviceWorkers: "block",
-    trace: "off",
-    screenshot: "off",
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
     video: "off",
   },
   webServer: {
