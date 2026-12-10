@@ -15,6 +15,12 @@ export type ListingOffer = Omit<ExtensionOffer, "pageUrl" | "clientAttemptId" | 
 
 export { itemIdFromPageUrl, sourceOf } from "../shared/offer-url.js";
 
+const UNCHANGED_WINDOW_MS = 6 * 60 * 60 * 1000;
+// Every value the retailer sees; any difference stores a new observation.
+const UNCHANGED_FIELDS = ["productId", "productName", "price", "currency", "availability", "seller",
+  "shippingCost", "shippingCurrency", "condition", "matchStatus"] as const;
+type UnchangedField = (typeof UNCHANGED_FIELDS)[number];
+
 const HOSTS: Record<string, string> = { "Amazon UK": "www.amazon.co.uk", "Amazon SG": "www.amazon.sg", "Amazon US": "www.amazon.com" };
 
 // The page a listing lives on, or null for a source Riven cannot fetch.
@@ -71,6 +77,19 @@ export async function saveObservation(
       ORDER BY observed_at DESC, id LIMIT 1`,
     [retailerId, source, observation.itemId]);
   if (tracked) Object.assign(observation, tracked);
+  // FR-06: an identical reading within 6 h adds no observation; the caller still records the attempt.
+  const { rows: [latest] } = await connection.query<Pick<CollectedObservation, "id" | "collectedVia" | UnchangedField>
+    & { observedAt: Date }>(
+    `SELECT id, observed_at AS "observedAt", collected_via AS "collectedVia", product_id AS "productId",
+       product_name AS "productName", price, currency, availability, seller, shipping_cost AS "shippingCost",
+       shipping_currency AS "shippingCurrency", item_condition AS "condition", match_status AS "matchStatus"
+      FROM observations WHERE retailer_id = $1 AND source = $2 AND item_id = $3
+      ORDER BY observed_at DESC, id LIMIT 1`,
+    [retailerId, source, observation.itemId]);
+  if (latest && now.getTime() - latest.observedAt.getTime() < UNCHANGED_WINDOW_MS
+      && UNCHANGED_FIELDS.every((field) => latest[field] === observation[field])) {
+    return { ...observation, id: latest.id, observedAt: latest.observedAt.toISOString(), collectedVia: latest.collectedVia };
+  }
   await connection.query(`INSERT INTO observations
     (id, retailer_id, product_id, item_id, product_name, price, currency, availability, seller,
       shipping_cost, shipping_currency, item_condition, source, observed_at, match_status, collected_via, parse_rules)

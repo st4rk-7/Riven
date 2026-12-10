@@ -96,6 +96,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduled crawler (Channel B)",
     expect(attempts[0].reason).toBeNull();
   });
 
+  it("stores an identical check within 6 h as an attempt only, but stores a changed value", async () => {
+    const target = { retailerId: retailerA, productId: productA, source: "Amazon UK", itemId: "1529922607" };
+    const options = { baseUrl: `http://127.0.0.1:${mockPort}/dp`, allowedHosts: ["127.0.0.1"], timeoutSecs: 5 };
+    const count = async (table: "observations" | "attempts") => (await database.query(
+      `SELECT count(*)::int AS n FROM ${table} WHERE retailer_id = $1 AND product_id = $2`, [retailerA, productA])).rows[0].n;
+
+    expect((await crawlListing(database, target, options)).status).toBe("ok");
+    expect(await count("observations")).toBe(1);
+    expect(await count("attempts")).toBe(2);
+
+    const connection = await database.connect();
+    try {
+      await saveObservation(connection, retailerA, { itemId: "1529922607", productName: "Billion-Dollar Ransom",
+        price: "17.50", currency: "GBP", availability: "in_stock", seller: "Amazon" }, "Amazon UK", "extension");
+    } finally { connection.release(); }
+    expect(await count("observations")).toBe(2);
+  });
+
   it("stops on blocked response (503), records attempt, and does NOT erase observations", async () => {
     // 1. Manually add an existing observation for productB
     const obsId = randomUUID();

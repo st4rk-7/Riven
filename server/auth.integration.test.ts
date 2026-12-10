@@ -650,6 +650,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("real PostgreSQL authentication 
       "SELECT count(*) FROM observations WHERE retailer_id = $1 AND source = 'Amazon UK' AND item_id = $2",
       [a.retailer, offer.itemId],
     )).rows[0].count);
+    // Age earlier readings past the 6 h window so this identical page is stored, not skipped (FR-06).
+    await database.query(
+      "UPDATE observations SET observed_at = observed_at - interval '7 hours' WHERE retailer_id = $1 AND source = 'Amazon UK' AND item_id = $2",
+      [a.retailer, offer.itemId],
+    );
     const before = await countObservations();
     const lock = await database.connect();
     const waitingToSave = async () => (await database.query(

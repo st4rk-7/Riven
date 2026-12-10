@@ -95,6 +95,9 @@ this process using throwaway accounts, then removes them.
 Database constraints do not filter SELECT queries. Protected routes derive the
 retailer from the verified session and scope every read/write by that identity.
 An observation and its successful attempt use one database transaction.
+A check whose values (product link, match status, name, price, currency, stock,
+seller, shipping and condition) all equal the listing's latest observation from
+the last 6 hours stores no new observation; its attempt is still recorded (RIV-40).
 
 ### RIV-44 integration
 
