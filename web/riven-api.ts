@@ -74,6 +74,8 @@ export const api = {
   observations: () => request<ApiObservation[]>("/observations?includeFreshness=true"),
   discoverCompetitors: (productId: string) =>
     request<{ discovered: number }>(`/products/${productId}/discover`, "POST"),
+  addEbayCandidates: (productId: string, candidates: unknown[]) =>
+    request<{ discovered: number }>(`/products/${productId}/discover/ebay`, "POST", { candidates }),
   updateMatchStatus: (observationId: string, matchStatus: "confirmed" | "mismatch") =>
     request<ApiObservation>(`/observations/${observationId}`, "PATCH", { matchStatus }),
   updateProduct: (productId: string, input: ProductEditInput) =>

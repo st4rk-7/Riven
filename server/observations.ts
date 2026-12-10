@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
+import { z } from "zod";
 
 import {
   AttemptReportSchema,
@@ -15,7 +16,7 @@ import { saveObservation } from "./save-observation.js";
 import { extractOffer, type MatchedRules } from "./sources/extract.js";
 import { siteForHost } from "./sources/sites.js";
 import { crawlRetailerProducts, defaultAmazonHost, sourceNameForHost } from "./crawler.js";
-import { discoverProductCompetitors } from "./discovery.js";
+import { addEbayCandidates, discoverProductCompetitors } from "./discovery.js";
 
 type ObservationWithChecks = CollectedObservation & {
   trackingId: string | null;
@@ -25,6 +26,16 @@ type ObservationWithChecks = CollectedObservation & {
   consecutiveFailures: number;
   lastObservedAt: Date;
 };
+
+// Search cards carry no stock or seller; prices are the seller's own US dollars or none.
+const EbayCandidatesSchema = z.object({
+  candidates: z.array(z.object({
+    itemId: z.string().regex(/^\d{12}$/),
+    productName: z.string().trim().min(3).max(500),
+    price: z.string().regex(/^\d{1,7}\.\d{2}$/).nullable(),
+    currency: z.literal("USD").nullable(),
+  }).strict()).max(60),
+}).strict();
 
 const VISIBLE_OBSERVATIONS = `
   WITH own AS (
@@ -360,6 +371,18 @@ export function registerObservationRoutes(
     const retailerId = request.identity!.retailer.id;
     const discovered = await discoverProductCompetitors(database, retailerId, id);
     return reply.code(200).send({ discovered });
+  });
+
+  // Result cards the extension read from an eBay search in the retailer's browser.
+  app.post("/api/v1/products/:id/discover/ebay", { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    const parsed = EbayCandidatesSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ code: "INVALID_CANDIDATES", message: "Check the eBay result fields." });
+    const { id } = request.params as { id: string };
+    const discovered = await addEbayCandidates(database, request.identity!.retailer.id, id,
+      parsed.data.candidates.map((c) => ({ ...c, availability: "unknown" as const, seller: null })));
+    return discovered === null
+      ? reply.code(404).send({ code: "NOT_FOUND", message: "Product not found." })
+      : reply.code(200).send({ discovered });
   });
 
   app.patch("/api/v1/observations/:id", async (request, reply) => {

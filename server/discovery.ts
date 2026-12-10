@@ -101,7 +101,18 @@ export async function discoverProductCompetitors(
     });
     return 0;
   }
-  if (search.candidates.length === 0) return 0;
+  return addDiscoveredListings(database, retailerId, target, source,
+    search.candidates.map(({ asin, ...candidate }) => ({ itemId: asin, ...candidate })));
+}
+
+export type DiscoveredListing = Omit<SearchCandidate, "asin"> & { itemId: string };
+type DiscoveryTarget = { id: string; name: string; brand: string; asin: string | null };
+
+// Adds search results as unverified listings (the product's own item ID is confirmed), up to the cap per marketplace.
+async function addDiscoveredListings(
+  database: Pool, retailerId: string, target: DiscoveryTarget, source: string, candidates: DiscoveredListing[],
+): Promise<number> {
+  if (candidates.length === 0) return 0;
   const now = new Date().toISOString();
   let added = 0;
 
@@ -110,43 +121,29 @@ export async function discoverProductCompetitors(
     await connection.query("BEGIN");
     // Locking the product serialises concurrent discovery so the cap holds.
     await connection.query("SELECT 1 FROM products WHERE id = $1 FOR UPDATE", [target.id]);
-    const { rows: listed } = await connection.query<{ asin: string }>(
-      'SELECT DISTINCT item_id AS asin FROM observations WHERE retailer_id = $1 AND product_id = $2',
-      [retailerId, target.id],
+    const { rows: listed } = await connection.query<{ item_id: string }>(
+      "SELECT DISTINCT item_id FROM observations WHERE retailer_id = $1 AND product_id = $2 AND source = $3",
+      [retailerId, target.id, source],
     );
-    const known = new Set(listed.map((row) => row.asin));
-    for (const candidate of search.candidates) {
+    const known = new Set(listed.map((row) => row.item_id));
+    for (const candidate of candidates) {
       if (known.size >= MAX_LISTINGS_PER_PRODUCT) break;
-      if (known.has(candidate.asin)) continue;
+      if (known.has(candidate.itemId)) continue;
 
-      // A different ASIN can still be the same product, so judge it by title, model and pack size.
-      const sameAsin = target.asin === candidate.asin;
-      if (!sameAsin && matchOffer(target, { productName: candidate.productName }) === "mismatch") continue;
-      const matchStatus = sameAsin ? "confirmed" : "unverified";
-      known.add(candidate.asin);
-      const id = randomUUID();
+      // A different item ID can still be the same product, so judge it by title, model and pack size.
+      const sameItem = target.asin === candidate.itemId;
+      if (!sameItem && matchOffer(target, { productName: candidate.productName }) === "mismatch") continue;
+      known.add(candidate.itemId);
 
       await connection.query(
         `INSERT INTO observations
           (id, retailer_id, product_id, item_id, product_name, price, currency, availability, seller, source, observed_at, match_status, collected_via)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'crawler')`,
-        [
-          id,
-          retailerId,
-          target.id,
-          candidate.asin,
-          candidate.productName,
-          candidate.price,
-          candidate.currency,
-          candidate.availability,
-          candidate.seller,
-          source,
-          now,
-          matchStatus,
-        ],
+        [randomUUID(), retailerId, target.id, candidate.itemId, candidate.productName, candidate.price,
+          candidate.currency, candidate.availability, candidate.seller, source, now, sameItem ? "confirmed" : "unverified"],
       );
       await recordAttempt(connection, retailerId, {
-        productId: target.id, source, itemId: candidate.asin, status: "ok", reason: null,
+        productId: target.id, source, itemId: candidate.itemId, status: "ok", reason: null,
       }, now);
       added++;
     }
@@ -159,4 +156,14 @@ export async function discoverProductCompetitors(
   }
 
   return added;
+}
+
+// eBay blocks server requests, so the extension searches eBay in the retailer's browser and the website
+// sends the result cards here. They are treated like Amazon search cards: unverified until the retailer confirms.
+export async function addEbayCandidates(
+  database: Pool, retailerId: string, productId: string, candidates: DiscoveredListing[],
+): Promise<number | null> {
+  const { rows: [target] } = await database.query<DiscoveryTarget>(
+    "SELECT id, name, brand, item_id AS asin FROM products WHERE id = $1 AND retailer_id = $2", [productId, retailerId]);
+  return target ? addDiscoveredListings(database, retailerId, target, "eBay US", candidates) : null;
 }

@@ -5,7 +5,7 @@ import Shell from "./calui/Shell";
 import { Button } from "./calui/Button";
 import { api, ApiError, type NewProductInput, type ProductEditInput, type Session } from "./riven-api";
 import { applyFreshnessDeadlines, buildCatalog, UNLINKED_ID, type Product } from "./data";
-import { fetchWithExtension } from "./extension-bridge";
+import { fetchWithExtension, searchEbayWithExtension } from "./extension-bridge";
 import { SignIn } from "./screens/SignIn";
 import { Search } from "./screens/Search";
 import { Competitors } from "./screens/Competitors";
@@ -146,11 +146,16 @@ function RivenApp() {
     setPage(nextPage);
   }
 
-  async function handleDiscover(productId: string) {
+  // Amazon is searched by Riven's server; eBay by the extension in this browser. One failing does not stop the other.
+  async function handleDiscover(product: { id: string; name: string; brand: string }) {
     setIsDiscovering(true);
 
     try {
-      await api.discoverCompetitors(productId);
+      const query = product.brand ? `${product.brand} ${product.name}` : product.name;
+      await Promise.allSettled([
+        api.discoverCompetitors(product.id),
+        searchEbayWithExtension(query).then((cards) => cards.length ? api.addEbayCandidates(product.id, cards) : undefined),
+      ]);
       setLoadKey((key) => key + 1);
     } finally {
       setIsDiscovering(false);
@@ -177,7 +182,7 @@ function RivenApp() {
         name: "competitors",
         productId: created.id,
       });
-      void handleDiscover(created.id).catch(() => undefined);
+      void handleDiscover(created).catch(() => undefined);
 
       return null;
     } catch (error) {
@@ -495,7 +500,7 @@ function RivenApp() {
               offerId,
             })
           }
-          onDiscover={() => handleDiscover(product.id)}
+          onDiscover={() => handleDiscover(product)}
           isDiscovering={isDiscovering}
           onRemove={product.id === UNLINKED_ID ? undefined : () => handleRemoveProduct(product.id)}
           onEdit={product.id === UNLINKED_ID ? undefined : (input) => handleEditProduct(product.id, input)}

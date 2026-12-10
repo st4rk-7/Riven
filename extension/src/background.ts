@@ -1,5 +1,6 @@
 import type { Site } from "../../server/sources/sites.js";
 import { type Capture, capturePage } from "./capture.js";
+import { type EbayCard, readEbaySearch } from "./ebay-search.js";
 import {
   CollectionError, collectionAction, collectionWorkspace, dueListings, flushPendingAttempts,
   recordAttempt, reportFailedCheck, sendPage, siteForPage, type CollectionAction,
@@ -90,7 +91,40 @@ async function fetchOffer(url: string, workspace?: string): Promise<FetchReply> 
   }
 }
 
+export type SearchReply = { ok: true; cards: EbayCard[] } | { ok: false; error: string };
+
+// "Discover competitors" on eBay: eBay blocks server requests, so search in a background tab of this browser.
+async function searchEbay(query: string): Promise<SearchReply> {
+  const url = "https://www.ebay.com/sch/i.html?LH_BIN=1&_nkw=" + encodeURIComponent(query.slice(0, 200));
+  let tabId: number | undefined;
+  try {
+    ({ id: tabId } = await chrome.tabs.create({ url, active: false }));
+    if (tabId === undefined) return { ok: false, error: "Could not open a tab for the eBay search." };
+    const deadline = Date.now() + READ_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      try {
+        const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: readEbaySearch });
+        const result = injection?.result;
+        if (result && "blocked" in result) return { ok: false, error: "eBay showed an error page instead of search results." };
+        if (result) return { ok: true, cards: result.cards };
+      } catch {
+        // The results page has not committed yet; try again shortly.
+      }
+      await wait(POLL_MS);
+    }
+    return { ok: false, error: "eBay search results did not load within 30 seconds." };
+  } finally {
+    if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => undefined);
+  }
+}
+
 chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) => {
+  if (message?.type === "search-ebay" && typeof message.query === "string" && message.query.trim()) {
+    void searchEbay(message.query.trim()).then(sendResponse, () => {
+      sendResponse({ ok: false, error: "Riven could not search eBay." });
+    }).catch(() => undefined);
+    return true;
+  }
   if (message?.type !== "fetch-offer" || typeof message.url !== "string") return false;
   void fetchOffer(message.url).then(sendResponse, () => {
     sendResponse({ ok: false, error: "Riven could not finish this check." });

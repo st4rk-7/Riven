@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { discoverProductCompetitors, parseSearchResults } from "./discovery.js";
+import { addEbayCandidates, discoverProductCompetitors, parseSearchResults } from "./discovery.js";
 import { matchOffer } from "./matching.js";
 // @ts-expect-error The standalone migration runner is JavaScript.
 import { migrate } from "../scripts/migrate.mjs";
@@ -110,6 +110,21 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("discoverProductCompetitors", ()
     } finally {
       vi.stubGlobal("fetch", originalFetch);
     }
+  });
+
+  it("adds matching eBay cards as unverified eBay US offers, capped per marketplace", async () => {
+    const card = (itemId: string, productName: string) =>
+      ({ itemId, productName, price: "25.00", currency: "USD", availability: "unknown" as const, seller: null });
+    const cards = [card("100000000001", "Logitech M185 Wireless Mouse Grey"), card("100000000002", "Garden Hose 30m"),
+      ...["3", "4", "5", "6", "7"].map((n) => card(`10000000000${n}`, `Logitech M185 Wireless Mouse ${n}`))];
+    expect(await addEbayCandidates(database, retailer, mouse, cards)).toBe(5);
+    const { rows } = await database.query(
+      "SELECT item_id, source, match_status FROM observations WHERE product_id = $1 AND source = 'eBay US' ORDER BY item_id", [mouse]);
+    expect(rows.map((r) => r.item_id)).toEqual(["100000000001", "100000000003", "100000000004", "100000000005", "100000000006"]);
+    expect(rows.every((r) => r.match_status === "unverified")).toBe(true);
+    expect(await addEbayCandidates(database, retailer, mouse, cards)).toBe(0);
+    expect(await addEbayCandidates(database, randomUUID(), mouse, cards)).toBeNull();
+    await database.query("DELETE FROM observations WHERE product_id = $1 AND source = 'eBay US'", [mouse]);
   });
 
   it("adds nothing for a product the results do not match", async () => {
