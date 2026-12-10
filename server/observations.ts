@@ -17,28 +17,65 @@ import { siteForHost } from "./sources/sites.js";
 import { crawlRetailerProducts, defaultAmazonHost, sourceNameForHost } from "./crawler.js";
 import { discoverProductCompetitors } from "./discovery.js";
 
-const OBSERVATION_FIELDS = `o.id, o.product_id AS "productId", o.item_id AS "itemId",
-  o.product_name AS "productName", o.price, o.currency, o.availability, o.seller,
-  o.shipping_cost AS "shippingCost", o.shipping_currency AS "shippingCurrency", o.item_condition AS "condition",
-  o.source, o.observed_at AS "observedAt", o.match_status AS "matchStatus", o.collected_via AS "collectedVia"`;
-
 type ObservationWithChecks = CollectedObservation & {
+  trackingId: string | null;
+  discoveryPreview: boolean;
   lastCheckedAt: Date | null;
   lastSuccessfulAt: Date | null;
   consecutiveFailures: number;
   lastObservedAt: Date;
 };
 
-// Compute the checks once per listing and read them in the same snapshot as its observations.
-const OBSERVATIONS_WITH_CHECKS = `
-  WITH listings AS (
+const VISIBLE_OBSERVATIONS = `
+  WITH own AS (
+    SELECT id, product_id, source, item_id, match_status, observed_at, listing_reading_id,
+           collected_via = 'crawler' AND parse_rules IS NULL AS discovery_preview
+    FROM observations WHERE retailer_id = $1
+  ), tracked AS (
+    SELECT DISTINCT ON (product_id, source, item_id) id, product_id, source, item_id, match_status
+    FROM own WHERE product_id IS NOT NULL
+    ORDER BY product_id, source, item_id, observed_at DESC, id
+  ), shared AS (
+    SELECT tracked.id AS tracking_id, tracked.product_id, tracked.source, tracked.item_id,
+           tracked.match_status, reading.id AS listing_reading_id, reading.observed_at
+    FROM tracked JOIN listing_readings reading USING (source, item_id)
+    WHERE tracked.match_status <> 'mismatch' AND reading.is_public
+  ), visible AS (
+    SELECT id, NULL::text AS tracking_id, product_id, match_status, listing_reading_id, discovery_preview
+    FROM own
+    UNION ALL
+    SELECT 'shared-' || encode(sha256(convert_to(shared.product_id || ':' || shared.listing_reading_id, 'UTF8')), 'hex'),
+           shared.tracking_id, shared.product_id, shared.match_status, shared.listing_reading_id, false
+    FROM shared
+    WHERE NOT EXISTS (
+      SELECT 1 FROM own WHERE own.product_id = shared.product_id AND own.listing_reading_id = shared.listing_reading_id
+    )
+  )`;
+
+const VISIBLE_FIELDS = `visible.id, visible.tracking_id AS "trackingId", visible.product_id AS "productId",
+  visible.discovery_preview AS "discoveryPreview", reading.item_id AS "itemId",
+  reading.reading->>'productName' AS "productName", reading.reading->>'price' AS price,
+  reading.reading->>'currency' AS currency, reading.reading->>'availability' AS availability,
+  reading.reading->>'seller' AS seller, reading.reading->>'shippingCost' AS "shippingCost",
+  reading.reading->>'shippingCurrency' AS "shippingCurrency", reading.reading->>'condition' AS condition,
+  reading.source, reading.observed_at AS "observedAt", visible.match_status AS "matchStatus",
+  reading.reading->>'collectedVia' AS "collectedVia"`;
+
+// Keep attempt data retailer-scoped while eligible public readings count as successful checks.
+const OBSERVATION_CHECKS = `, own_latest AS (
     SELECT source, item_id, max(observed_at) AS last_observed_at
-    FROM observations WHERE retailer_id = $1 GROUP BY source, item_id
+    FROM own GROUP BY source, item_id
+  ), shared_latest AS (
+    SELECT product_id, source, item_id, max(observed_at) AS observed_at
+    FROM shared GROUP BY product_id, source, item_id
   ), checks AS MATERIALIZED (
-    SELECT l.source, l.item_id, l.last_observed_at,
-      latest.attempted_at AS last_checked_at,
-      success.attempted_at AS last_successful_at, failure.total AS consecutive_failures
-    FROM listings l
+    SELECT product.product_id, product.source, product.item_id, l.last_observed_at,
+      GREATEST(latest.attempted_at, public_reading.observed_at) AS last_checked_at,
+      GREATEST(success.attempted_at, public_reading.observed_at) AS last_successful_at,
+      failure.total AS consecutive_failures
+    FROM (SELECT DISTINCT product_id, source, item_id FROM own) product
+    JOIN own_latest l USING (source, item_id)
+    LEFT JOIN shared_latest public_reading USING (product_id, source, item_id)
     LEFT JOIN LATERAL (
       SELECT attempted_at FROM attempts
       WHERE retailer_id = $1 AND source = l.source AND item_id = l.item_id
@@ -55,15 +92,21 @@ const OBSERVATIONS_WITH_CHECKS = `
         AND (attempted_at, recorded_order) > (
           COALESCE(success.attempted_at, '-infinity'::timestamptz), COALESCE(success.recorded_order, 0)
         )
+        AND (public_reading.observed_at IS NULL OR public_reading.observed_at <= success.attempted_at
+          OR attempted_at > public_reading.observed_at)
     ) failure
-  )
-  SELECT ${OBSERVATION_FIELDS}, checks.last_checked_at AS "lastCheckedAt",
-    checks.last_successful_at AS "lastSuccessfulAt", checks.consecutive_failures AS "consecutiveFailures",
-    checks.last_observed_at AS "lastObservedAt"
-  FROM observations o JOIN checks USING (source, item_id)
-  WHERE o.retailer_id = $1 ORDER BY o.observed_at DESC, o.id`;
+  )`;
 
-export function registerObservationRoutes(app: FastifyInstance, database: Pool) {
+const CHECK_FIELDS = `, checks.last_checked_at AS "lastCheckedAt", checks.last_successful_at AS "lastSuccessfulAt",
+  checks.consecutive_failures AS "consecutiveFailures", checks.last_observed_at AS "lastObservedAt"`;
+const CHECK_JOIN = `JOIN checks ON checks.source = reading.source AND checks.item_id = reading.item_id
+  AND checks.product_id IS NOT DISTINCT FROM visible.product_id`;
+
+export function registerObservationRoutes(
+  app: FastifyInstance,
+  database: Pool,
+  sharedReadingRetailerIds: ReadonlySet<string> = new Set(),
+) {
   async function recordExtensionFailure(
     retailerId: string, pageUrl: unknown, status: "failed" | "blocked", reason: string,
     clientAttemptId?: string, attemptedAt?: string,
@@ -114,7 +157,8 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
       await connection.query("BEGIN");
       const now = new Date();
       const checkedAt = now.toISOString();
-      const observation = await saveObservation(connection, retailerId, offer, source, "extension", now, rules);
+      const publishReading = rules !== null && sharedReadingRetailerIds.has(retailerId);
+      const observation = await saveObservation(connection, retailerId, offer, source, "extension", now, rules, publishReading);
       const attempt = await recordAttempt(connection, retailerId, {
         productId: observation.productId, itemId: observation.itemId, source: observation.source, status: "ok", reason: null,
       }, checkedAt, clientAttemptId);
@@ -244,17 +288,25 @@ export function registerObservationRoutes(app: FastifyInstance, database: Pool) 
   app.get("/api/v1/observations", async (request) => {
     const retailerId = request.identity!.retailer.id;
     const { includeFreshness } = request.query as { includeFreshness?: unknown };
-    if (includeFreshness !== "true") {
-      const { rows } = await database.query(`SELECT ${OBSERVATION_FIELDS}
-        FROM observations o WHERE o.retailer_id = $1 ORDER BY o.observed_at DESC, o.id`, [retailerId]);
-      return rows;
-    }
-
-    const { rows } = await database.query<ObservationWithChecks>(OBSERVATIONS_WITH_CHECKS, [retailerId]);
+    const withChecks = includeFreshness === "true";
+    const { rows } = await database.query<ObservationWithChecks>(
+      `${VISIBLE_OBSERVATIONS}
+       ${withChecks ? OBSERVATION_CHECKS : ""}
+       SELECT ${VISIBLE_FIELDS}
+              ${withChecks ? CHECK_FIELDS : ""}
+         FROM visible JOIN listing_readings reading ON reading.id = visible.listing_reading_id
+         ${withChecks ? CHECK_JOIN : ""}
+        ORDER BY reading.observed_at DESC, visible.id`,
+      [retailerId],
+    );
     const now = Date.now();
-    return rows.map(({ lastCheckedAt, lastSuccessfulAt, consecutiveFailures, lastObservedAt, ...observation }) => ({
+    return rows.map(({
+      trackingId, discoveryPreview, lastCheckedAt, lastSuccessfulAt, consecutiveFailures, lastObservedAt, ...observation
+    }) => ({
       ...observation,
-      freshness: summarizeFreshness(lastCheckedAt, lastSuccessfulAt, consecutiveFailures, lastObservedAt, now),
+      ...(trackingId ? { trackingId } : {}),
+      ...(discoveryPreview ? { discoveryPreview } : {}),
+      ...(withChecks ? { freshness: summarizeFreshness(lastCheckedAt, lastSuccessfulAt, consecutiveFailures, lastObservedAt, now) } : {}),
     }));
   });
 

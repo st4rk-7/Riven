@@ -13,7 +13,10 @@ const database = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const mailSender = process.env.RESEND_API_KEY || process.env.RIVEN_MAIL_FROM
   ? resendRegistrationEmail(process.env.RESEND_API_KEY ?? "", process.env.RIVEN_MAIL_FROM ?? "")
   : undefined;
-const app = buildApp({ database, trustProxy: process.env.TRUST_PROXY === "true", authentication: {
+const sharedReadingRetailerIds = new Set(
+  (process.env.RIVEN_SHARED_READING_RETAILER_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean),
+);
+const app = buildApp({ database, sharedReadingRetailerIds, trustProxy: process.env.TRUST_PROXY === "true", authentication: {
   secret: process.env.BETTER_AUTH_SECRET,
   baseURL: process.env.BETTER_AUTH_URL ?? "http://127.0.0.1:3000",
   webOrigin: process.env.WEB_ORIGIN ?? "http://127.0.0.1:5173",

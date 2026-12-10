@@ -14,6 +14,7 @@ type BuildAppOptions = {
   trustProxy?: boolean;
   database?: Pool;
   authentication?: AuthConfiguration;
+  sharedReadingRetailerIds?: ReadonlySet<string>;
 };
 
 const demoObservation = {
@@ -28,7 +29,7 @@ const demoObservation = {
 } satisfies DemoObservation;
 
 export function buildApp(
-  { logger = true, trustProxy = false, database, authentication }: BuildAppOptions = {},
+  { logger = true, trustProxy = false, database, authentication, sharedReadingRetailerIds }: BuildAppOptions = {},
 ): FastifyInstance {
   const app = Fastify({ logger, trustProxy });
   app.setErrorHandler<FastifyError>((error, request, reply) => {
@@ -78,7 +79,7 @@ export function buildApp(
         }
       });
       registerProductRoutes(secured, database);
-      registerObservationRoutes(secured, database);
+      registerObservationRoutes(secured, database, sharedReadingRetailerIds);
     });
   } else if (database || authentication) {
     throw new Error("Configure both the database and authentication.");

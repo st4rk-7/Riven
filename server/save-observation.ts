@@ -66,6 +66,7 @@ export async function saveObservation(
   now = new Date(),
   // Which site rule read each field; null when the page was parsed outside the server.
   parseRules: MatchedRules | null = null,
+  publishReading = false,
 ): Promise<CollectedObservation> {
   const { rows: products } = await connection.query<LinkableProduct>(
     'SELECT id, name, brand, item_id AS "itemId" FROM products WHERE retailer_id = $1 ORDER BY id', [retailerId]);
@@ -79,24 +80,33 @@ export async function saveObservation(
   if (tracked) Object.assign(observation, tracked);
   // FR-06: an identical reading within 6 h adds no observation; the caller still records the attempt.
   const { rows: [latest] } = await connection.query<Pick<CollectedObservation, "id" | "collectedVia" | UnchangedField>
-    & { observedAt: Date }>(
+    & { observedAt: Date; listingReadingId: string }>(
     `SELECT id, observed_at AS "observedAt", collected_via AS "collectedVia", product_id AS "productId",
        product_name AS "productName", price, currency, availability, seller, shipping_cost AS "shippingCost",
-       shipping_currency AS "shippingCurrency", item_condition AS "condition", match_status AS "matchStatus"
+       shipping_currency AS "shippingCurrency", item_condition AS "condition", match_status AS "matchStatus",
+       listing_reading_id AS "listingReadingId"
       FROM observations WHERE retailer_id = $1 AND source = $2 AND item_id = $3
       ORDER BY observed_at DESC, id LIMIT 1`,
     [retailerId, source, observation.itemId]);
   if (latest && now.getTime() - latest.observedAt.getTime() < UNCHANGED_WINDOW_MS
       && UNCHANGED_FIELDS.every((field) => latest[field] === observation[field])) {
+    // A trusted re-check still publishes the reading it confirmed.
+    if (publishReading) await publish(connection, latest.listingReadingId);
     return { ...observation, id: latest.id, observedAt: latest.observedAt.toISOString(), collectedVia: latest.collectedVia };
   }
-  await connection.query(`INSERT INTO observations
+  const { rows: [saved] } = await connection.query<{ listing_reading_id: string }>(`INSERT INTO observations
     (id, retailer_id, product_id, item_id, product_name, price, currency, availability, seller,
       shipping_cost, shipping_currency, item_condition, source, observed_at, match_status, collected_via, parse_rules)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    RETURNING listing_reading_id`,
   [observation.id, retailerId, observation.productId, observation.itemId, observation.productName,
     observation.price, observation.currency, observation.availability, observation.seller,
     observation.shippingCost, observation.shippingCurrency, observation.condition,
     observation.source, observation.observedAt, observation.matchStatus, observation.collectedVia, parseRules]);
+  if (publishReading) await publish(connection, saved.listing_reading_id);
   return observation;
+}
+
+function publish(connection: PoolClient, listingReadingId: string) {
+  return connection.query("UPDATE listing_readings SET is_public = true WHERE id = $1 AND NOT is_public", [listingReadingId]);
 }
