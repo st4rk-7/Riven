@@ -67,7 +67,7 @@ Two fetchers feed one save path.
 
 | Fetcher | Trigger | Fetch | Parse |
 | --- | --- | --- | --- |
-| Server crawler | The extension checks Amazon and eBay. Set a positive `CRAWLER_INTERVAL_MS` to enable the Amazon server fallback. It is off by default and on at riven.sbs (`deploy/compose.yaml`, every 5 minutes, so each product is re-checked when its 6, 12 or 24 hours are due). The manual server fallback is `POST /api/v1/crawl`. | Plain `fetch`, 15-second timeout | Server, `server/sources/amazon.ts` |
+| Server crawler | The extension checks Amazon and eBay. Set a positive `CRAWLER_INTERVAL_MS` to enable the Amazon server fallback. It is off by default and at riven.sbs: Amazon shows the server's data-centre address no buy-box price, so the extension does the scheduled checks. The manual server fallback is `POST /api/v1/crawl`. | Plain `fetch`, 15-second timeout | Server, `server/sources/amazon.ts` |
 | Extension | The retailer opens the extension on an Amazon product page | The retailer's own browser | Extension, using the same `amazon.ts` parser |
 
 Every check writes an attempt (`ok`, `blocked` or `failed`) in the same transaction as any observation. An observation is written only when the offer validates. Earlier observations are never changed by a failure.
