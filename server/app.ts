@@ -70,7 +70,7 @@ export function buildApp(
       reply.header("cache-control", "no-store");
     });
     registerAuthRoutes(app, services, database);
-    registerPublicPriceRoutes(app, database);
+    registerPublicPriceRoutes(app, database, sharedReadingRetailerIds ?? new Set());
     app.register(async (secured) => {
       secured.decorateRequest("identity", null);
       secured.addHook("preHandler", async (request, reply) => {

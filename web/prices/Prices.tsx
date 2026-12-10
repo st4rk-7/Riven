@@ -1,14 +1,18 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { convert, type Rates } from "./convert";
 
-// Public price search at /prices: anyone can find the lowest price Riven has checked for a product,
-// with the marketplace, seller and time of each price. No sign-in, no shop data.
-type PublicOffer = {
+// Public price comparison (no sign-in), laid out like a shopping comparison site:
+// /prices (search, products with their lowest price, latest changes), /prices/product/:id, /prices/changes.
+type Offer = {
   source: string; itemId: string; url: string | null; productName: string; price: string; currency: string | null;
   availability: string; seller: string | null; condition: string | null; checkedAt: string;
 };
-type Result = { offers: PublicOffer[]; rates: Rates | null };
+type Product = { id: string; name: string; brand: string; offers: Offer[] };
+type Change = {
+  productId: string; productName: string; source: string; url: string | null; seller: string | null;
+  price: string; previousPrice: string; currency: string | null; availability: string; changedAt: string;
+};
 
 const CURRENCIES = ["GBP", "USD", "EUR", "SGD"];
 const STALE_MS = 12 * 60 * 60 * 1000;
@@ -25,172 +29,288 @@ function ago(iso: string) {
   return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
 }
 
-function Price({ offer, to, rates }: { offer: PublicOffer; to: string; rates: Rates | null }) {
-  const converted = convert(offer, to, rates);
+// Cheapest first in the chosen currency; out-of-stock offers and unconvertible prices go last.
+function byPrice(offers: Offer[], to: string, rates: Rates | null) {
+  const rank = (offer: Offer) => (offer.availability === "out_of_stock" ? 1 : 0);
+  return [...offers].sort((a, b) => rank(a) - rank(b)
+    || (convert(a, to, rates) ?? Infinity) - (convert(b, to, rates) ?? Infinity));
+}
+function lowestOffer(offers: Offer[], to: string, rates: Rates | null) {
+  return byPrice(offers, to, rates).find((offer) => offer.availability !== "out_of_stock" && convert(offer, to, rates) !== null);
+}
+
+function useCurrency() {
+  const [currency, setCurrency] = useState(() => {
+    try { return localStorage.getItem("riven-prices-currency") ?? "GBP"; } catch { return "GBP"; }
+  });
+  return [currency, (next: string) => {
+    setCurrency(next);
+    try { localStorage.setItem("riven-prices-currency", next); } catch { /* per-visitor convenience only */ }
+  }] as const;
+}
+
+function useJson<T>(url: string) {
+  const [state, setState] = useState<{ status: "loading" } | { status: "error"; notFound: boolean } | { status: "ready"; data: T }>({ status: "loading" });
+  useEffect(() => {
+    let cancelled = false;
+    setState({ status: "loading" });
+    fetch(url).then(async (response) => {
+      if (cancelled) return;
+      if (!response.ok) return setState({ status: "error", notFound: response.status === 404 });
+      setState({ status: "ready", data: await response.json() as T });
+    }, () => { if (!cancelled) setState({ status: "error", notFound: false }); });
+    return () => { cancelled = true; };
+  }, [url]);
+  return state;
+}
+
+function Layout({ children, currency, onCurrency }: { children: ReactNode; currency: string; onCurrency: (c: string) => void }) {
   return (
-    <div className="text-right">
-      <p className="text-xl font-semibold tabular-nums text-[var(--riven-black)]">{money(offer.price, offer.currency)}</p>
-      {offer.currency !== to && converted !== null && (
-        <p className="text-sm tabular-nums text-neutral-500">≈ {money(converted, to)}</p>
-      )}
+    <div className="riven-landing min-h-screen bg-white text-[var(--riven-black)]">
+      <header className="border-b border-neutral-200">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-4 md:px-9">
+          <a href="/prices" className="flex items-center gap-2.5 text-[22px] font-semibold leading-none tracking-[-0.04em]">
+            <img src="/icon.png" alt="" className="size-7 rounded-md" />
+            Riven <span className="font-mono text-xs font-normal uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Prices</span>
+          </a>
+          <nav className="flex items-center gap-4 text-sm md:gap-6">
+            <a href="/prices/changes" className="hidden sm:inline">Price changes</a>
+            <a href="/" className="hidden sm:inline">For shops</a>
+            <label htmlFor="price-currency" className="sr-only">Currency</label>
+            <select id="price-currency" value={currency} onChange={(e) => onCurrency(e.target.value)}
+              className="h-9 rounded-md border border-neutral-300 bg-white px-2 text-sm">
+              {CURRENCIES.map((code) => <option key={code}>{code}</option>)}
+            </select>
+          </nav>
+        </div>
+      </header>
+      <main className="mx-auto max-w-6xl px-5 pb-20 md:px-9">{children}</main>
+      <footer className="mx-auto max-w-6xl px-5 pb-10 text-xs leading-relaxed text-neutral-500 md:px-9">
+        Prices are what each marketplace showed when Riven last checked and can change. Other currencies are converted
+        with European Central Bank daily rates and marked ≈. Shops: <a href="/" className="underline">track your competitors with Riven</a>.
+      </footer>
     </div>
   );
 }
 
-export function Prices() {
-  const initial = new URLSearchParams(window.location.search).get("q") ?? "";
+function SearchBox({ initial = "" }: { initial?: string }) {
   const [query, setQuery] = useState(initial);
-  const [searched, setSearched] = useState(initial);
-  const [currency, setCurrency] = useState("GBP");
-  const [state, setState] = useState<{ status: "loading" } | { status: "error" } | ({ status: "ready" } & Result)>({ status: "loading" });
-
-  useEffect(() => {
-    let cancelled = false;
-    setState({ status: "loading" });
-    fetch(`/api/v1/public/prices?q=${encodeURIComponent(searched)}`)
-      .then((response) => (response.ok ? response.json() as Promise<Result> : Promise.reject(new Error(String(response.status)))))
-      .then((result) => { if (!cancelled) setState({ status: "ready", ...result }); },
-        () => { if (!cancelled) setState({ status: "error" }); });
-    return () => { cancelled = true; };
-  }, [searched]);
-
   function submit(event: FormEvent) {
     event.preventDefault();
     const q = query.trim();
-    window.history.replaceState(null, "", q ? `/prices?q=${encodeURIComponent(q)}` : "/prices");
-    setSearched(q);
+    window.location.href = q ? `/prices?q=${encodeURIComponent(q)}` : "/prices";
   }
-
-  // Cheapest first, in the chosen currency; out-of-stock offers and prices that cannot be converted go last.
-  const sorted = useMemo(() => {
-    if (state.status !== "ready") return [];
-    const rank = (offer: PublicOffer) => (offer.availability === "out_of_stock" ? 1 : 0);
-    return [...state.offers].sort((a, b) => rank(a) - rank(b)
-      || (convert(a, currency, state.rates) ?? Infinity) - (convert(b, currency, state.rates) ?? Infinity));
-  }, [state, currency]);
-  const rates = state.status === "ready" ? state.rates : null;
-  const available = sorted.filter((offer) => offer.availability !== "out_of_stock" && convert(offer, currency, rates) !== null);
-  const lowest = [
-    { label: "Lowest price", offer: available[0] },
-    { label: "Lowest on Amazon", offer: available.find((offer) => offer.source.startsWith("Amazon")) },
-    { label: "Lowest on eBay", offer: available.find((offer) => offer.source.startsWith("eBay")) },
-  ];
-
   return (
-    <div className="riven-landing min-h-screen bg-white text-[var(--riven-black)]">
-      <header className="flex items-center justify-between gap-6 px-5 py-5 md:px-9">
-        <a href="/" className="flex items-center gap-2.5 text-[22px] font-semibold leading-none tracking-[-0.04em]">
-          <img src="/icon.png" alt="" className="size-7 rounded-md" />
-          Riven
-        </a>
-        <nav className="flex items-center gap-6 text-sm">
-          <a href="/prices" aria-current="page" className="text-[var(--riven-blue-deep)]">Prices</a>
-          <a href="/">For shops</a>
-          <a href="/app">Sign in</a>
-        </nav>
-      </header>
+    <form onSubmit={submit} role="search" className="flex flex-col gap-3 sm:flex-row">
+      <label htmlFor="price-search" className="sr-only">Product</label>
+      <input id="price-search" value={query} maxLength={120} onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search a product, e.g. Sony WH-1000XM6"
+        className="h-12 w-full rounded-lg border border-neutral-300 px-4 text-base outline-none focus:border-[var(--riven-blue-deep)] focus:ring-2 focus:ring-[var(--riven-blue-faded)] sm:flex-1" />
+      <button type="submit" className="h-12 rounded-lg bg-[var(--riven-blue-deep)] px-6 font-semibold text-white">Search</button>
+    </form>
+  );
+}
 
-      <main className="mx-auto max-w-5xl px-5 pb-20 md:px-9">
-        <section className="pt-10 md:pt-16">
-          <p className="font-mono text-xs uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Price search · Amazon and eBay</p>
-          <h1 className="font-display mt-3 text-[clamp(44px,7vw,5rem)] leading-[0.95]">Find the lowest price.</h1>
-          <p className="mt-4 max-w-[38rem] text-[17px] leading-relaxed text-neutral-600">
-            Prices Riven has checked on Amazon and eBay, with the marketplace, seller and time of every price.
-          </p>
-          <form onSubmit={submit} role="search" className="mt-8 flex flex-col gap-3 sm:flex-row">
-            <label htmlFor="price-search" className="sr-only">Product</label>
-            <input
-              id="price-search"
-              value={query}
-              maxLength={120}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search a product, e.g. Sony WH-1000XM6"
-              className="h-12 w-full rounded-lg border sm:flex-1 border-neutral-300 px-4 text-base outline-none focus:border-[var(--riven-blue-deep)] focus:ring-2 focus:ring-[var(--riven-blue-faded)]"
-            />
-            <div className="flex gap-3">
-              <label htmlFor="price-currency" className="sr-only">Currency</label>
-              <select
-                id="price-currency"
-                value={currency}
-                onChange={(event) => setCurrency(event.target.value)}
-                className="h-12 rounded-lg border border-neutral-300 bg-white px-3 text-base"
-              >
-                {CURRENCIES.map((code) => <option key={code}>{code}</option>)}
-              </select>
-              <button type="submit" className="h-12 flex-1 rounded-lg bg-[var(--riven-blue-deep)] px-6 font-semibold text-white sm:flex-none">
-                Search
-              </button>
+function Stock({ value }: { value: string }) {
+  if (value === "in_stock") return <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">In stock</span>;
+  if (value === "out_of_stock") return <span className="rounded-full bg-neutral-200 px-2 py-0.5 text-xs font-semibold text-neutral-700">Not in stock</span>;
+  return <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs text-neutral-600">Stock unknown</span>;
+}
+
+function Platform({ source }: { source: string }) {
+  return <span className="rounded-full bg-[var(--riven-blue-deep)] px-2 py-0.5 text-xs font-semibold text-white">{source}</span>;
+}
+
+function Converted({ price, currency, to, rates }: { price: string; currency: string | null; to: string; rates: Rates | null }) {
+  const value = convert({ price, currency }, to, rates);
+  return currency !== to && value !== null ? <span className="text-sm tabular-nums text-neutral-500">≈ {money(value, to)}</span> : null;
+}
+
+function ChangeList({ changes, to, rates, showProduct }: { changes: Change[]; to: string; rates: Rates | null; showProduct: boolean }) {
+  if (changes.length === 0) return <p className="mt-3 text-sm text-neutral-500">No price changes recorded yet.</p>;
+  return (
+    <ul className="mt-3 divide-y divide-neutral-200 border-y border-neutral-200">
+      {changes.map((change) => {
+        const pct = ((Number(change.price) - Number(change.previousPrice)) / Number(change.previousPrice)) * 100;
+        const down = pct < 0;
+        return (
+          <li key={`${change.source}|${change.url}|${change.changedAt}`} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              {showProduct && <a href={`/prices/product/${change.productId}`} className="font-medium hover:underline">{change.productName}</a>}
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-neutral-600">
+                <Platform source={change.source} />
+                {change.seller && <span>{change.seller}</span>}
+                <Stock value={change.availability} />
+                <span>{ago(change.changedAt)}</span>
+              </div>
             </div>
-          </form>
-        </section>
+            <div className="flex items-baseline gap-3 tabular-nums sm:justify-end">
+              <span className="text-lg font-semibold">{money(change.price, change.currency)}</span>
+              <span className="text-sm text-neutral-400 line-through">{money(change.previousPrice, change.currency)}</span>
+              <span className={`text-sm font-semibold ${down ? "text-emerald-700" : "text-red-700"}`}>{down ? "▼" : "▲"} {Math.abs(pct).toFixed(1)}%</span>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
-        {state.status === "loading" && <p className="mt-10 text-neutral-500" role="status">Loading prices…</p>}
-        {state.status === "error" && <p className="mt-10 text-red-700" role="alert">Prices could not be loaded. Try again.</p>}
-        {state.status === "ready" && (
-          <>
-            {available.length > 0 && (
-              <section aria-label="Lowest prices" className="mt-10 grid gap-3 sm:grid-cols-3">
-                {lowest.map(({ label, offer }) => (
-                  <div key={label} className="rounded-xl bg-[var(--riven-blue-mist)] p-4">
-                    <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">{label}</p>
-                    {offer ? (
-                      <>
-                        <p className="mt-2 text-2xl font-semibold tabular-nums">{money(convert(offer, currency, rates)!, currency)}</p>
-                        <p className="mt-1 truncate text-sm text-neutral-600">{offer.source}{offer.seller ? ` · ${offer.seller}` : ""}</p>
-                      </>
-                    ) : (
-                      <p className="mt-2 text-sm text-neutral-600">No price yet</p>
-                    )}
-                  </div>
-                ))}
-              </section>
-            )}
+function Status({ state, empty }: { state: { status: string; notFound?: boolean }; empty?: string }) {
+  if (state.status === "loading") return <p className="mt-10 text-neutral-500" role="status">Loading prices…</p>;
+  if (state.status === "error") return <p className="mt-10 text-red-700" role="alert">{state.notFound ? empty ?? "Not found." : "Prices could not be loaded. Try again."}</p>;
+  return null;
+}
 
-            <section aria-label="Offers" className="mt-8">
-              <p className="text-sm text-neutral-500">
-                {sorted.length === 0
-                  ? searched ? `No checked prices match “${searched}” yet.` : "No checked prices yet."
-                  : `${sorted.length} offer${sorted.length === 1 ? "" : "s"}${searched ? ` for “${searched}”` : ", most recently checked"}, cheapest first`}
-              </p>
-              <ul className="mt-3 divide-y divide-neutral-200 border-y border-neutral-200">
-                {sorted.map((offer, index) => {
-                  const stale = Date.now() - Date.parse(offer.checkedAt) > STALE_MS;
-                  return (
-                    <li key={`${offer.source}|${offer.itemId}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="rounded-full bg-[var(--riven-blue-deep)] px-2 py-0.5 font-semibold text-white">{offer.source}</span>
-                          {index === 0 && available[0] === offer && <span className="rounded-full bg-[var(--riven-blue-faded)] px-2 py-0.5 font-semibold">Lowest</span>}
-                          {offer.availability === "out_of_stock" && <span className="rounded-full bg-neutral-200 px-2 py-0.5">Out of stock</span>}
-                        </div>
-                        <p className="mt-2 font-medium leading-snug">{offer.productName}</p>
-                        <p className="mt-1 text-sm text-neutral-500">
-                          {[offer.seller, offer.condition, offer.availability === "in_stock" ? "In stock" : null].filter(Boolean).join(" · ")}
-                          {offer.seller || offer.condition || offer.availability === "in_stock" ? " · " : ""}
-                          <span className={stale ? "text-amber-700" : undefined}>Checked {ago(offer.checkedAt)}{stale ? " (may have changed)" : ""}</span>
+function Home({ currency }: { currency: string }) {
+  const q = new URLSearchParams(window.location.search).get("q") ?? "";
+  const products = useJson<{ products: Product[]; rates: Rates | null }>(`/api/v1/public/products?q=${encodeURIComponent(q)}`);
+  const changes = useJson<{ changes: Change[]; rates: Rates | null }>("/api/v1/public/price-changes");
+  return (
+    <>
+      <section className="pt-10 md:pt-14">
+        <p className="font-mono text-xs uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Compare prices · Amazon and eBay</p>
+        <h1 className="font-display mt-3 text-[clamp(44px,7vw,4.75rem)] leading-[0.95]">Find the lowest price.</h1>
+        <p className="mt-3 max-w-[38rem] text-[17px] leading-relaxed text-neutral-600">
+          Every price shows the marketplace, the seller and when Riven last checked it.
+        </p>
+        <div className="mt-6 max-w-3xl"><SearchBox initial={q} /></div>
+      </section>
+
+      <section aria-label="Products" className="mt-10">
+        <h2 className="text-lg font-semibold">{q ? `Results for “${q}”` : "Products"}</h2>
+        <Status state={products} />
+        {products.status === "ready" && (products.data.products.length === 0
+          ? <p className="mt-3 text-sm text-neutral-500">{q ? `No products match “${q}” yet.` : "No products yet."}</p>
+          : (
+            <ul className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {products.data.products.map((product) => {
+                const lowest = lowestOffer(product.offers, currency, products.data.rates);
+                const platforms = [...new Set(product.offers.map((offer) => offer.source))];
+                return (
+                  <li key={product.id}>
+                    <a href={`/prices/product/${product.id}`} className="flex h-full flex-col rounded-xl border border-neutral-200 p-4 transition hover:border-[var(--riven-blue-deep)] hover:shadow-sm">
+                      {product.brand && <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
+                      <p className="mt-1 line-clamp-2 font-medium leading-snug">{product.name}</p>
+                      <div className="mt-auto pt-4">
+                        <p className="text-xs text-neutral-500">Lowest price</p>
+                        <p className="text-2xl font-semibold tabular-nums">
+                          {lowest ? money(convert(lowest, currency, products.data.rates)!, currency) : "—"}
                         </p>
+                        {lowest && <p className="truncate text-sm text-neutral-600">from {lowest.seller ?? "a seller"} on {lowest.source}</p>}
+                        <p className="mt-2 text-xs text-neutral-500">{product.offers.length} offer{product.offers.length === 1 ? "" : "s"} · {platforms.join(", ")}</p>
                       </div>
-                      <div className="flex items-center justify-between gap-6 sm:justify-end">
-                        <Price offer={offer} to={currency} rates={rates} />
-                        {offer.url && (
-                          <a href={offer.url} target="_blank" rel="noopener noreferrer"
-                            className="whitespace-nowrap rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:border-[var(--riven-blue-deep)]">
-                            View on {offer.source}
-                          </a>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-              <p className="mt-6 text-xs leading-relaxed text-neutral-500">
-                Prices are what each marketplace showed when Riven last checked and can change since. Other currencies are
-                converted with European Central Bank daily rates{rates ? ` (${rates.date})` : ""} and marked ≈.
-              </p>
-            </section>
-          </>
-        )}
-      </main>
-    </div>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          ))}
+      </section>
+
+      <section aria-label="Latest price changes" className="mt-12">
+        <div className="flex items-baseline justify-between">
+          <h2 className="text-lg font-semibold">Latest price changes</h2>
+          <a href="/prices/changes" className="text-sm text-[var(--riven-blue-deep)] hover:underline">All changes</a>
+        </div>
+        <Status state={changes} />
+        {changes.status === "ready" && <ChangeList changes={changes.data.changes.slice(0, 6)} to={currency} rates={changes.data.rates} showProduct />}
+      </section>
+    </>
+  );
+}
+
+function ProductPage({ id, currency }: { id: string; currency: string }) {
+  const state = useJson<{ product: Product; changes: Change[]; rates: Rates | null }>(`/api/v1/public/products/${encodeURIComponent(id)}`);
+  if (state.status !== "ready") return <Status state={state} empty="This product is not in the price list." />;
+  const { product, changes, rates } = state.data;
+  const offers = byPrice(product.offers, currency, rates);
+  const lowest = lowestOffer(product.offers, currency, rates);
+  return (
+    <>
+      <p className="pt-6 text-sm"><a href="/prices" className="text-[var(--riven-blue-deep)] hover:underline">← All products</a></p>
+      <section className="mt-4">
+        {product.brand && <p className="font-mono text-xs uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
+        <h1 className="font-display mt-1 text-[clamp(36px,5vw,3.5rem)] leading-[1]">{product.name}</h1>
+        <div className="mt-6 inline-flex flex-col rounded-xl bg-[var(--riven-blue-mist)] px-5 py-4">
+          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Lowest price</p>
+          {lowest ? (
+            <>
+              <p className="mt-1 text-3xl font-semibold tabular-nums">{money(convert(lowest, currency, rates)!, currency)}</p>
+              <p className="text-sm text-neutral-700">from {lowest.seller ?? "a seller"} on {lowest.source}</p>
+            </>
+          ) : <p className="mt-1 text-sm text-neutral-700">No offer in stock right now</p>}
+        </div>
+      </section>
+
+      <section aria-label="Offers" className="mt-10">
+        <h2 className="text-lg font-semibold">{offers.length} offer{offers.length === 1 ? "" : "s"}, cheapest first</h2>
+        <ul className="mt-3 divide-y divide-neutral-200 border-y border-neutral-200">
+          {offers.map((offer) => {
+            const stale = Date.now() - Date.parse(offer.checkedAt) > STALE_MS;
+            return (
+              <li key={`${offer.source}|${offer.itemId}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">{offer.seller ?? "Seller unknown"}</span>
+                    <Platform source={offer.source} />
+                    {lowest === offer && <span className="rounded-full bg-[var(--riven-blue-faded)] px-2 py-0.5 text-xs font-semibold">Lowest</span>}
+                  </div>
+                  <p className="mt-1 text-sm text-neutral-600">{offer.productName}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-neutral-500">
+                    <Stock value={offer.availability} />
+                    {offer.condition && <span>{offer.condition}</span>}
+                    <span className={stale ? "text-amber-700" : undefined}>Checked {ago(offer.checkedAt)}{stale ? " (may have changed)" : ""}</span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-5 sm:justify-end">
+                  <div className="text-right">
+                    <p className="text-xl font-semibold tabular-nums">{money(offer.price, offer.currency)}</p>
+                    <Converted price={offer.price} currency={offer.currency} to={currency} rates={rates} />
+                  </div>
+                  {offer.url && (
+                    <a href={offer.url} target="_blank" rel="noopener noreferrer"
+                      className="rounded-lg bg-[var(--riven-blue-deep)] px-4 py-2 text-sm font-semibold text-white">Shop</a>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section aria-label="Price changes for this product" className="mt-12">
+        <h2 className="text-lg font-semibold">Price changes</h2>
+        <ChangeList changes={changes} to={currency} rates={rates} showProduct={false} />
+      </section>
+    </>
+  );
+}
+
+function ChangesPage({ currency }: { currency: string }) {
+  const state = useJson<{ changes: Change[]; rates: Rates | null }>("/api/v1/public/price-changes");
+  return (
+    <>
+      <section className="pt-10">
+        <p className="font-mono text-xs uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Amazon and eBay</p>
+        <h1 className="font-display mt-2 text-[clamp(40px,6vw,4rem)] leading-[0.95]">Price changes</h1>
+        <p className="mt-3 text-neutral-600">The newest price changes Riven has seen, with the previous price and the change.</p>
+      </section>
+      <Status state={state} />
+      {state.status === "ready" && <section className="mt-6"><ChangeList changes={state.data.changes} to={currency} rates={state.data.rates} showProduct /></section>}
+    </>
+  );
+}
+
+export function Prices() {
+  const [currency, setCurrency] = useCurrency();
+  const path = window.location.pathname.replace(/\/+$/, "");
+  const product = /^\/prices\/product\/([^/]+)$/.exec(path)?.[1];
+  return (
+    <Layout currency={currency} onCurrency={setCurrency}>
+      {product ? <ProductPage id={decodeURIComponent(product)} currency={currency} />
+        : path === "/prices/changes" ? <ChangesPage currency={currency} />
+        : <Home currency={currency} />}
+    </Layout>
   );
 }
