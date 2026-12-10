@@ -5,7 +5,7 @@ import { Input } from "@coss/ui/components/input";
 
 import { Badge } from "../calui/Badge";
 import { Button } from "../calui/Button";
-import { averagePrice, formatPrice, formatTime, lowestPrice, type Product } from "../data";
+import { averagePrice, formatPrice, formatTime, lowestPrice, pricePosition, type Product } from "../data";
 import type { ProductEditInput } from "../riven-api";
 import { FreshnessBadges, MatchBadge, StockBadge } from "../status";
 import { RemoveButton } from "../RemoveButton";
@@ -47,7 +47,8 @@ export function Competitors({
   }
 
   const stats = [
-    { label: "Your price", value: product.ownPrice ? formatPrice(product.ownPrice, product.ownCurrency) : "Not set" },
+    { label: "Your price", value: product.ownPrice ? formatPrice(product.ownPrice, product.ownCurrency) : "Not set",
+      note: pricePosition(product) },
     { label: "Lowest confirmed offer", value: lowestPrice(product.offers) },
     { label: "Average (confirmed)", value: averagePrice(product.offers) },
     { label: "In stock", value: `${inStock} of ${product.offers.length}` },
@@ -60,6 +61,7 @@ export function Competitors({
           <div key={s.label} className="rounded-[20px] border border-black/10 bg-white px-5 py-5">
             <p className="text-subtle text-sm">{s.label}</p>
             <p className="text-emphasis mt-1 text-xl font-semibold tabular-nums">{s.value}</p>
+            {"note" in s && <p role="status" className="mt-1 text-sm font-medium text-[var(--riven-blue-deep)]">{s.note}</p>}
           </div>
         ))}
       </div>

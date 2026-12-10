@@ -147,5 +147,19 @@ function summarise(list: Offer[], pick: (prices: number[]) => number): string {
   return formatPrice(pick(offers.map((o) => Number(o.price))).toFixed(2), offers[0].currency);
 }
 
+// FR-07: where the retailer's own price sits among its confirmed, fresh offers; says why when it cannot tell.
+export function pricePosition(product: Pick<Product, "ownPrice" | "ownCurrency" | "offers">): string {
+  if (!product.ownPrice) return "Set your price to see your position";
+  const offers = comparable(product.offers);
+  if (offers === null) return "Offers are in mixed currencies";
+  if (offers.length === 0) return "No confirmed offers to compare yet";
+  if (offers[0].currency !== product.ownCurrency) return `Offers are in ${offers[0].currency}, not ${product.ownCurrency}`;
+  const own = Number(product.ownPrice);
+  const prices = offers.map((o) => Number(o.price));
+  if (own <= Math.min(...prices)) return "You are the cheapest";
+  if (own >= Math.max(...prices)) return "You are the most expensive";
+  return "You are in the middle";
+}
+
 export const lowestPrice = (list: Offer[]) => summarise(list, (p) => Math.min(...p));
 export const averagePrice = (list: Offer[]) => summarise(list, (p) => p.reduce((a, b) => a + b, 0) / p.length);
