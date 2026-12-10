@@ -94,7 +94,7 @@ As a retailer, I want to add, view, edit and remove my products, so that Riven t
 - Editing a product's name, brand or identifier. *(Planned)*
 - The number of products is limited by the retailer's tier (FR-09). *(Planned)*
 
-### FR-03 Competitor discovery · Must · Built (Amazon)
+### FR-03 Competitor discovery · Must · Built (Amazon; eBay through the extension)
 
 As a retailer, I want Riven to find competitor offers for my product, so that I do not search each site myself.
 
@@ -139,7 +139,7 @@ As a retailer, I want to compare offers and see price history, so that I can dec
 - The retailer's own price per product. *(Built, PR #33)*
 - The retailer's position against competitors: cheapest, in the middle or most expensive. *(Planned, Sprint 2)*
 
-### FR-08 Alerts · Should · Planned
+### FR-08 Alerts · Should · Built (email), Planned (in-app)
 
 As a retailer, I want to be told when a competitor's price or stock changes in a way I care about, so that I do not have to keep checking.
 

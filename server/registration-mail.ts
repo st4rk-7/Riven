@@ -93,19 +93,29 @@ export function startRegistrationMailWorker(database: Pool, send: SendRegistrati
   return () => clearInterval(timer);
 }
 
-export function resendRegistrationEmail(apiKey: string, from: string): SendRegistrationEmail {
+// Plain-text email through Resend; shared by sign-up and alert emails.
+export function resendEmail(apiKey: string, from: string) {
   if (!apiKey || !from) throw new Error("Configure RESEND_API_KEY and RIVEN_MAIL_FROM together.");
+  return async (to: string[], subject: string, text: string) => {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ from, to, subject, text }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error("Email delivery failed.");
+  };
+}
+
+export function resendRegistrationEmail(apiKey: string, from: string): SendRegistrationEmail {
+  const send = resendEmail(apiKey, from);
   return async (message) => {
     const subject = message.kind === "verify" ? "Verify your Riven account" : "A Riven account already exists";
     const text = message.kind === "verify"
       ? `Open this link within 24 hours to create your Riven workspace:\n${message.verificationUrl}\n\nIf you did not request this, ignore this email.`
       : "A Riven account already uses this email address. Sign in at https://riven.sbs/app. If you forgot your password, contact the Riven team to request a reset. If you did not request this, ignore this email.";
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ from, to: [message.to], subject, text }),
-      signal: AbortSignal.timeout(10_000),
+    await send([message.to], subject, text).catch(() => {
+      throw new Error("Registration email delivery failed.");
     });
-    if (!response.ok) throw new Error("Registration email delivery failed.");
   };
 }

@@ -108,6 +108,15 @@ A check whose values (product link, match status, name, price, currency, stock,
 seller, shipping and condition) all equal the listing's latest observation from
 the last 6 hours stores no new observation; its attempt is still recorded (RIV-40).
 
+Alerts (FR-08, migration 018) are decided in the same transaction when a new
+observation of a confirmed offer is saved, by comparing it with the listing's
+previous observation: a price that crosses below the product's own price, a
+price change of 5% or more in one currency, or a change between in stock and
+out of stock. `alerts` is unique on (observation, kind), so one reading never
+alerts twice for one condition. A worker sends one summary email per retailer
+every minute to its verified users through Resend; a failed send is retried
+after 5 minutes, up to 5 times.
+
 ### RIV-44 integration
 
 RIV-39 reads observations, tracking and attempts within the retailer's
