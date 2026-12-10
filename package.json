@@ -70,6 +70,7 @@
     "db:seed": "node --env-file-if-exists=.env --import tsx server/data/run-seed.ts",
     "account:create": "node --env-file-if-exists=.env --import tsx scripts/create-account.ts",
     "crawl": "node --env-file-if-exists=.env --import tsx scripts/run-crawler.ts",
+    "demo:history": "node --env-file-if-exists=.env --import tsx scripts/seed-demo-history.ts",
     "test:e2e": "npm run build:web && node --env-file-if-exists=.env scripts/run-e2e.mjs"
   }
 }

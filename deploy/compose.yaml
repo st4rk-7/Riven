@@ -17,6 +17,8 @@ services:
       TRUST_PROXY: "true"
       # Riven serves UK retailers; the code falls back to Amazon SG.
       AMAZON_HOST: www.amazon.co.uk
+      # Look for due products every 5 minutes; each product is re-checked every 6 hours by default.
+      CRAWLER_INTERVAL_MS: "300000"
 
   caddy:
     image: caddy:2.10-alpine
