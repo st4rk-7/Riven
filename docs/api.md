@@ -390,8 +390,17 @@ separately in RIV-44.
 
 ### GET /api/v1/observations
 
-Requires a valid session.
-Returns only the signed-in retailer's observations, newest first.
+Requires a valid session. Returns the signed-in retailer's observations and public
+readings for the listings they track, newest first. For a shared reading,
+`productId` and `matchStatus` belong to the signed-in retailer. Its optional
+`trackingId` is the retailer's observation ID for match and removal requests.
+Other retailers' tracking records, identifiers, and decisions stay private.
+Shared history includes eligible readings collected before the retailer began
+tracking. Discovery previews remain private, carry `discoveryPreview: true`,
+and are secondary to collected readings in the dashboard.
+When freshness is requested, an eligible shared reading counts as a successful
+check for the tracked listing. The failure streak counts only that retailer's
+failed or blocked attempts after the latest success.
 
 Success: 200.
 

@@ -92,6 +92,19 @@ try {
   await client.query(amazonObservation, [retailerA, product, "19.99", "GBP"]);
   await client.query(amazonObservation, [retailerB, null, null, null]);
 
+  // The same captured reading can be referenced by two retailers without sharing tracking data.
+  await client.query(amazonObservation, [retailerB, null, "19.99", "GBP"]);
+  const { rows: [sharedReading] } = await client.query(
+    `SELECT count(*)::int AS references, count(DISTINCT o.listing_reading_id)::int AS readings,
+            bool_and(r.reading->>'price' = '19.99') AS correct_price,
+            bool_and(NOT r.reading ?| ARRAY['retailerId', 'productId', 'matchStatus']) AS public_fields_only
+       FROM observations o JOIN listing_readings r ON r.id = o.listing_reading_id
+      WHERE o.retailer_id IN ($1, $2) AND o.source = 'Amazon UK' AND o.price = '19.99'`,
+    [retailerA, retailerB],
+  );
+  assert.deepEqual(sharedReading, { references: 2, readings: 1, correct_price: true, public_fields_only: true });
+  await client.query("DELETE FROM observations WHERE retailer_id = $1 AND price = '19.99'", [retailerB]);
+
   const { rows: [ebayRow] } = await client.query(
     `INSERT INTO observations
       (retailer_id, product_id, item_id, product_name, source, price, currency, availability, collected_via,
@@ -140,7 +153,7 @@ try {
   assert.deepEqual(b.rows, [{ product_id: null }]);
 
   await client.query("ROLLBACK");
-  console.log("Passed: migration reruns, Amazon and eBay item IDs, ownership, money constraints and session foreign keys.");
+  console.log("Passed: migration reruns, shared listing readings, Amazon and eBay item IDs, ownership, money constraints and session foreign keys.");
   console.log("Run npm run test:integration separately for HTTP sign-in, sign-out and authorization checks.");
 } finally {
   await client.query("ROLLBACK").catch(() => {});

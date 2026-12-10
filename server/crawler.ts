@@ -74,7 +74,7 @@ async function saveCrawlResult(
   const itemId = result.status === "ok" ? result.offer.itemId || target.itemId : target.itemId;
   if (result.status === "ok") {
     await saveObservation(connection, target.retailerId, { ...result.offer, itemId },
-      target.source, "crawler", new Date(result.observedAt), result.rules);
+      target.source, "crawler", new Date(result.observedAt), result.rules, true);
   }
   await recordAttempt(connection, target.retailerId, {
     productId: target.productId, source: target.source, itemId, status: result.status,
