@@ -29,6 +29,7 @@ export function Landing() {
               Riven
             </a>
             <div className="flex items-center gap-7 text-sm">
+              <a href="/prices" className="hero-link">Compare prices</a>
               <a href="#how-it-works" className="hero-link hidden md:inline">How it works</a>
               <a href="/app" className="hero-link">Sign in</a>
               <a href="/app?signup=1" className="hero-button hero-button-solid hidden sm:inline-flex">Create account</a>
