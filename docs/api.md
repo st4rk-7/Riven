@@ -796,32 +796,53 @@ A missing session returns 401, for example:
 { "code": "UNAUTHENTICATED", "message": "Please sign in." }
 ```
 
-## Public price search
+## Public price comparison
 
-### GET /api/v1/public/prices?q=
+No sign-in. These power the public pages at `/prices` (products and their
+lowest price), `/prices/product/:id` (every offer for one product) and
+`/prices/changes` (recent price changes).
 
-No sign-in. Powers the public page at `/prices`, where anyone can find the
-lowest price Riven has checked for a product. `q` is optional (up to 120
-characters); every word must appear in the listing title, and `%` or `_` are
-matched literally. Without `q`, it returns the most recently checked listings.
+The catalogue is the products of trusted shops
+(`RIVEN_SHARED_READING_RETAILER_IDS`), which opted in, with their **confirmed**
+offers only. Each offer shows its latest **public** reading (RIV-44), so a
+forged page cannot appear. Nothing from other shops, no match decisions, own
+prices or alerts are returned. `rates` are the ECB daily rates used to convert
+and sort prices, or `null`.
 
-Returns at most 60 listings, each with its latest **public** reading only:
-readings from Riven's own server checks and from trusted shops
-(`RIVEN_SHARED_READING_RETAILER_IDS`, RIV-44). Unpriced readings, discovery
-previews and ordinary extension readings are never shown, and nothing about
-which shop tracks a listing is returned. `rates` are the ECB daily rates used
-to sort and convert prices, or `null`.
+### GET /api/v1/public/products?q=
+
+`q` is optional (up to 120 characters); every word must appear in the product
+name or brand, and `%` or `_` are matched literally. Returns up to 48 products.
 
 ```json
-{ "offers": [
-  { "source": "eBay US", "itemId": "317159518381", "url": "https://www.ebay.com/itm/317159518381",
-    "productName": "Sony WH-1000XM6 Headphones", "price": "360.00", "currency": "USD",
-    "availability": "in_stock", "seller": "gadgetworld", "condition": null,
-    "checkedAt": "2026-12-10T14:00:00.000Z" }
+{ "products": [
+  { "id": "p1", "name": "WH-1000XM6 Wireless Noise Cancelling Headphones", "brand": "Sony", "offers": [
+    { "source": "eBay US", "itemId": "317159518381", "url": "https://www.ebay.com/itm/317159518381",
+      "productName": "Sony WH-1000XM6 Headphones", "price": "360.00", "currency": "USD",
+      "availability": "in_stock", "seller": "gadgetworld", "condition": null,
+      "checkedAt": "2026-12-10T14:00:00.000Z" } ] }
 ], "rates": { "date": "2026-12-10", "perEuro": { "EUR": 1, "GBP": 0.8342, "USD": 1.0855 } } }
 ```
 
 A `q` longer than 120 characters returns `400 INVALID_QUERY`.
+
+### GET /api/v1/public/products/:id
+
+`{ "product": {...}, "changes": [...], "rates": {...} }` for one catalogue
+product, or `404 NOT_FOUND`.
+
+### GET /api/v1/public/price-changes
+
+Up to 50 recent changes, newest first: consecutive public readings of a
+catalogue offer whose price changed in the same currency.
+
+```json
+{ "changes": [
+  { "productId": "p1", "productName": "WH-1000XM6 Wireless Noise Cancelling Headphones", "source": "eBay US",
+    "url": "https://www.ebay.com/itm/317159518381", "seller": "gadgetworld", "price": "360.00",
+    "previousPrice": "380.00", "currency": "USD", "availability": "in_stock", "changedAt": "2026-12-10T14:00:00.000Z" }
+], "rates": null }
+```
 
 ## Exchange rates
 
