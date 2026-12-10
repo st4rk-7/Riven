@@ -796,6 +796,33 @@ A missing session returns 401, for example:
 { "code": "UNAUTHENTICATED", "message": "Please sign in." }
 ```
 
+## Public price search
+
+### GET /api/v1/public/prices?q=
+
+No sign-in. Powers the public page at `/prices`, where anyone can find the
+lowest price Riven has checked for a product. `q` is optional (up to 120
+characters); every word must appear in the listing title, and `%` or `_` are
+matched literally. Without `q`, it returns the most recently checked listings.
+
+Returns at most 60 listings, each with its latest **public** reading only:
+readings from Riven's own server checks and from trusted shops
+(`RIVEN_SHARED_READING_RETAILER_IDS`, RIV-44). Unpriced readings, discovery
+previews and ordinary extension readings are never shown, and nothing about
+which shop tracks a listing is returned. `rates` are the ECB daily rates used
+to sort and convert prices, or `null`.
+
+```json
+{ "offers": [
+  { "source": "eBay US", "itemId": "317159518381", "url": "https://www.ebay.com/itm/317159518381",
+    "productName": "Sony WH-1000XM6 Headphones", "price": "360.00", "currency": "USD",
+    "availability": "in_stock", "seller": "gadgetworld", "condition": null,
+    "checkedAt": "2026-12-10T14:00:00.000Z" }
+], "rates": { "date": "2026-12-10", "perEuro": { "EUR": 1, "GBP": 0.8342, "USD": 1.0855 } } }
+```
+
+A `q` longer than 120 characters returns `400 INVALID_QUERY`.
+
 ## Exchange rates
 
 ### GET /api/v1/rates

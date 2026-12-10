@@ -19,7 +19,7 @@ export function parseEcbRates(xml: string): Rates | null {
 
 let cached: { rates: Rates; at: number } | null = null;
 
-async function currentRates(): Promise<Rates | null> {
+export async function currentRates(): Promise<Rates | null> {
   if (cached && Date.now() - cached.at < KEEP_MS) return cached.rates;
   try {
     const response = await fetch(ECB_URL, { signal: AbortSignal.timeout(10_000) });

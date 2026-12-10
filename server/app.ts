@@ -7,6 +7,7 @@ import { registerObservationRoutes } from "./observations.js";
 import { collectBookObservation } from "./sources/books-toscrape.js";
 import { registerProductRoutes } from "./products.js";
 import { registerRateRoutes } from "./rates.js";
+import { registerPublicPriceRoutes } from "./public-prices.js";
 import { createAuth, registerAuthRoutes, type AuthConfiguration } from "./auth.js";
 
 type BuildAppOptions = {
@@ -69,6 +70,7 @@ export function buildApp(
       reply.header("cache-control", "no-store");
     });
     registerAuthRoutes(app, services, database);
+    registerPublicPriceRoutes(app, database);
     app.register(async (secured) => {
       secured.decorateRequest("identity", null);
       secured.addHook("preHandler", async (request, reply) => {
