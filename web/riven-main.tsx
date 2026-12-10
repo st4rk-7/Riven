@@ -163,14 +163,15 @@ function RivenApp() {
   ): Promise<string | null> {
     try {
       const created = await api.createProduct(input);
-      const [products, observations] = await Promise.all([
+      const [products, observations, rates] = await Promise.all([
         api.products(),
         api.observations(),
+        api.rates(),
       ]);
 
       setCatalog({
         status: "ready",
-        items: buildCatalog(products, observations),
+        items: buildCatalog(products, observations, rates),
       });
       navigate({
         name: "competitors",
@@ -257,12 +258,12 @@ function RivenApp() {
     let cancelled = false;
     setCatalog({ status: "loading" });
 
-    Promise.all([api.products(), api.observations()]).then(
-      ([products, observations]) => {
+    Promise.all([api.products(), api.observations(), api.rates()]).then(
+      ([products, observations, rates]) => {
         if (!cancelled) {
           setCatalog({
             status: "ready",
-            items: buildCatalog(products, observations),
+            items: buildCatalog(products, observations, rates),
           });
         }
       },

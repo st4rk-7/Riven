@@ -6,6 +6,7 @@ import type { DemoObservation } from "../shared/demo-observation.js";
 import { registerObservationRoutes } from "./observations.js";
 import { collectBookObservation } from "./sources/books-toscrape.js";
 import { registerProductRoutes } from "./products.js";
+import { registerRateRoutes } from "./rates.js";
 import { createAuth, registerAuthRoutes, type AuthConfiguration } from "./auth.js";
 
 type BuildAppOptions = {
@@ -80,6 +81,7 @@ export function buildApp(
       });
       registerProductRoutes(secured, database);
       registerObservationRoutes(secured, database, sharedReadingRetailerIds);
+      registerRateRoutes(secured);
     });
   } else if (database || authentication) {
     throw new Error("Configure both the database and authentication.");

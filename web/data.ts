@@ -1,5 +1,5 @@
 import { offerUrl } from "../shared/offer-url.js";
-import type { ApiObservation, ApiProduct } from "./riven-api.js";
+import type { ApiObservation, ApiProduct, Rates } from "./riven-api.js";
 
 export { offerUrl } from "../shared/offer-url.js";
 
@@ -38,13 +38,15 @@ export type Product = {
   ownPrice: string | null;
   ownCurrency: string | null;
   offers: Offer[];
+  // Daily exchange rates, so offers shown in another currency can still be compared.
+  rates?: Rates | null;
 };
 
 export const UNLINKED_ID = "unlinked";
 
 // Observations arrive newest first. Prefer a collected reading over a discovery preview.
 // A listing is one source and item ID; its seller can change between observations.
-export function buildCatalog(products: ApiProduct[], observations: ApiObservation[]): Product[] {
+export function buildCatalog(products: ApiProduct[], observations: ApiObservation[], rates: Rates | null = null): Product[] {
   const offersByProduct = new Map<string, Map<string, Offer>>();
   const previewOffers = new Set<Offer>();
   for (const o of observations) {
@@ -90,9 +92,10 @@ export function buildCatalog(products: ApiProduct[], observations: ApiObservatio
     ownPrice: p.ownPrice,
     ownCurrency: p.ownCurrency,
     offers: [...(offersByProduct.get(p.id)?.values() ?? [])],
+    rates,
   }));
   const unlinked = offersByProduct.get(UNLINKED_ID);
-  if (unlinked) catalog.push({ id: UNLINKED_ID, brand: "", name: "Offers not linked to a product", ownPrice: null, ownCurrency: null, offers: [...unlinked.values()] });
+  if (unlinked) catalog.push({ id: UNLINKED_ID, brand: "", name: "Offers not linked to a product", ownPrice: null, ownCurrency: null, offers: [...unlinked.values()], rates });
   return catalog;
 }
 
@@ -140,32 +143,51 @@ export function formatTime(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-// Compare confirmed, fresh prices in one currency. A null result means mixed currencies.
-function comparable(list: Offer[]): Offer[] | null {
+// Compare confirmed, fresh prices in one currency: the retailer's own when it can be reached, else the
+// first offer's. Marketplaces show prices in the visitor's local currency, so other currencies are
+// converted with daily rates. A null result means some offer could not be converted.
+function comparable(list: Offer[], ownCurrency: string | null = null, rates: Rates | null = null) {
   const priced = list.filter((o) => o.matchStatus === "confirmed" && o.price !== null && !o.freshness?.isStale);
-  return new Set(priced.map((o) => o.currency)).size > 1 ? null : priced;
+  const reachable = ownCurrency !== null && (rates?.perEuro[ownCurrency] || priced.every((o) => o.currency === ownCurrency));
+  const currency = reachable ? ownCurrency : priced[0]?.currency ?? null;
+  const prices: number[] = [];
+  let converted = false;
+  for (const o of priced) {
+    if (o.currency === currency) {
+      prices.push(Number(o.price));
+      continue;
+    }
+    const from = o.currency ? rates?.perEuro[o.currency] : undefined;
+    const to = currency ? rates?.perEuro[currency] : undefined;
+    if (!from || !to) return null;
+    prices.push((Number(o.price) / from) * to);
+    converted = true;
+  }
+  return { currency, prices, converted };
 }
 
-function summarise(list: Offer[], pick: (prices: number[]) => number): string {
-  const offers = comparable(list);
+function summarise(list: Offer[], ownCurrency: string | null, rates: Rates | null, pick: (prices: number[]) => number): string {
+  const offers = comparable(list, ownCurrency, rates);
   if (offers === null) return "Mixed currencies";
-  if (offers.length === 0) return formatPrice(null, null);
-  return formatPrice(pick(offers.map((o) => Number(o.price))).toFixed(2), offers[0].currency);
+  if (offers.prices.length === 0) return formatPrice(null, null);
+  const text = formatPrice(pick(offers.prices).toFixed(2), offers.currency);
+  return offers.converted ? `≈ ${text}` : text;
 }
 
 // FR-07: where the retailer's own price sits among its confirmed, fresh offers; says why when it cannot tell.
-export function pricePosition(product: Pick<Product, "ownPrice" | "ownCurrency" | "offers">): string {
+export function pricePosition(product: Pick<Product, "ownPrice" | "ownCurrency" | "offers" | "rates">): string {
   if (!product.ownPrice) return "Set your price to see your position";
-  const offers = comparable(product.offers);
+  const offers = comparable(product.offers, product.ownCurrency, product.rates);
   if (offers === null) return "Offers are in mixed currencies";
-  if (offers.length === 0) return "No confirmed offers to compare yet";
-  if (offers[0].currency !== product.ownCurrency) return `Offers are in ${offers[0].currency}, not ${product.ownCurrency}`;
+  if (offers.prices.length === 0) return "No confirmed offers to compare yet";
+  if (offers.currency !== product.ownCurrency) return `Offers are in ${offers.currency}, not ${product.ownCurrency}`;
   const own = Number(product.ownPrice);
-  const prices = offers.map((o) => Number(o.price));
-  if (own <= Math.min(...prices)) return "You are the cheapest";
-  if (own >= Math.max(...prices)) return "You are the most expensive";
+  if (own <= Math.min(...offers.prices)) return "You are the cheapest";
+  if (own >= Math.max(...offers.prices)) return "You are the most expensive";
   return "You are in the middle";
 }
 
-export const lowestPrice = (list: Offer[]) => summarise(list, (p) => Math.min(...p));
-export const averagePrice = (list: Offer[]) => summarise(list, (p) => p.reduce((a, b) => a + b, 0) / p.length);
+export const lowestPrice = (list: Offer[], ownCurrency: string | null = null, rates: Rates | null = null) =>
+  summarise(list, ownCurrency, rates, (p) => Math.min(...p));
+export const averagePrice = (list: Offer[], ownCurrency: string | null = null, rates: Rates | null = null) =>
+  summarise(list, ownCurrency, rates, (p) => p.reduce((a, b) => a + b, 0) / p.length);

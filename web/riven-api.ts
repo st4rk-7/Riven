@@ -8,6 +8,9 @@ export type Session = {
 
 export type ApiProduct = { id: string; name: string; brand: string; itemId: string | null; ownPrice: string | null; ownCurrency: string | null };
 
+// Units of each currency per euro (European Central Bank daily rates).
+export type Rates = { date: string; perEuro: Record<string, number> };
+
 export type ProductEditInput = { name: string; brand: string; ownPrice: string; ownCurrency: string };
 
 export type NewProductInput = { url: string } | { name: string; brand: string };
@@ -77,4 +80,6 @@ export const api = {
     request<ApiProduct>(`/products/${productId}`, "PATCH", input),
   removeProduct: (productId: string) => request<void>(`/products/${productId}`, "DELETE"),
   removeListing: (observationId: string) => request<void>(`/observations/${observationId}/listing`, "DELETE"),
+  // Comparisons still work in one currency when rates are unavailable.
+  rates: () => request<Rates>("/rates").catch(() => null),
 };

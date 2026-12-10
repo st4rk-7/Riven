@@ -49,8 +49,8 @@ export function Competitors({
   const stats = [
     { label: "Your price", value: product.ownPrice ? formatPrice(product.ownPrice, product.ownCurrency) : "Not set",
       note: pricePosition(product) },
-    { label: "Lowest confirmed offer", value: lowestPrice(product.offers) },
-    { label: "Average (confirmed)", value: averagePrice(product.offers) },
+    { label: "Lowest confirmed offer", value: lowestPrice(product.offers, product.ownCurrency, product.rates) },
+    { label: "Average (confirmed)", value: averagePrice(product.offers, product.ownCurrency, product.rates) },
     { label: "In stock", value: `${inStock} of ${product.offers.length}` },
   ];
 
@@ -200,7 +200,7 @@ export function Competitors({
         </ul>
       </div>
       <p className="text-subtle text-sm">
-        Only confirmed offers with fresh prices are used for the lowest-price and average comparisons.{" "}
+        Only confirmed offers with fresh prices are used for the lowest-price and average comparisons. Prices in other currencies are converted with daily European Central Bank rates (≈).{" "}
         {product.ownPrice ? "Your price is the one you entered under Edit product." : "Set your own price under Edit product."}
       </p>
 

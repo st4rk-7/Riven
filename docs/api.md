@@ -776,6 +776,25 @@ A missing session returns 401, for example:
 { "code": "UNAUTHENTICATED", "message": "Please sign in." }
 ```
 
+## Exchange rates
+
+### GET /api/v1/rates
+
+Requires a valid session. Returns the European Central Bank daily reference
+rates as units of each currency per euro. The server keeps them for 12 hours.
+Marketplaces show prices in the visitor's local currency, so the website uses
+these rates to compare offers in different currencies; converted values are
+shown with "≈".
+
+Success: 200.
+
+```json
+{ "date": "2026-12-09", "perEuro": { "EUR": 1, "GBP": 0.8339, "SGD": 1.4064, "USD": 1.088 } }
+```
+
+If the rates cannot be fetched and none are kept, it returns 503 with
+`RATES_UNAVAILABLE`; the website then compares offers in one currency only.
+
 ## Implementation checks
 
 - A retailer can sign in, check their session and sign out.

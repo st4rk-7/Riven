@@ -57,7 +57,7 @@ export function Search({ onOpen, items }: { onOpen: (productId: string) => void;
                           {p.offers.length} {p.offers.length === 1 ? "offer" : "offers"}
                         </Badge>
                         <Badge variant="gray" startIcon="tag">
-                          Lowest confirmed {lowestPrice(p.offers)}
+                          Lowest confirmed {lowestPrice(p.offers, p.ownCurrency, p.rates)}
                         </Badge>
                         {p.offers.length === 0 ? (
                           <Badge variant="gray">No offers yet</Badge>
