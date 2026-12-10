@@ -83,7 +83,7 @@ export function Competitors({
               disabled={isDiscovering}
               onClick={onDiscover}
             >
-              {isDiscovering ? "Searching Amazon..." : "Discover competitors"}
+              {isDiscovering ? "Searching Amazon and eBay..." : "Discover competitors"}
             </Button>
           )}
         </div>
@@ -114,7 +114,7 @@ export function Competitors({
                     disabled={isDiscovering}
                     onClick={onDiscover}
                   >
-                    {isDiscovering ? "Searching Amazon..." : "Discover competitors"}
+                    {isDiscovering ? "Searching Amazon and eBay..." : "Discover competitors"}
                   </Button>
                 </div>
               )}

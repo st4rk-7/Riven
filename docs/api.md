@@ -337,7 +337,7 @@ ownership). `id` is a product ID. No request body is required.
 Searches Amazon using the signed-in retailer's product name and brand. Saves
 eligible new candidates as crawler observations and records successful
 collection attempts. Discovery stops adding candidates once the product has
-five distinct listing ASINs.
+five distinct Amazon listings.
 
 Success: 200.
 
@@ -353,6 +353,26 @@ zero. A thrown search or database error returns 500, for example:
 ```json
 { "code": "INTERNAL_ERROR", "message": "The request could not be completed." }
 ```
+
+### POST /api/v1/products/:id/discover/ebay
+
+Requires a valid session and a trusted write origin. eBay blocks searches from
+Riven's server, so the website asks the Riven extension to search eBay in a
+background tab of the retailer's browser and sends the result cards here.
+
+```json
+{ "candidates": [
+  { "itemId": "317159518381", "productName": "Sony WH-1000XM6 Headphones | Black", "price": "360.00", "currency": "USD" }
+] }
+```
+
+`itemId` is the 12-digit eBay item number. `price` is a single US dollar price
+with two decimals, or `null` with `currency: null` for a range or a converted
+price. At most 60 candidates. Matching cards are saved like Amazon discovery
+results: source `eBay US`, unverified, at most five eBay listings per product.
+
+Success: `200 { "discovered": 3 }`. Invalid fields return
+`400 INVALID_CANDIDATES`; a product of another retailer returns 404.
 
 ### DELETE /api/v1/products/:id
 

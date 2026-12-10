@@ -31,3 +31,19 @@ export function fetchWithExtension(url: string): Promise<FetchResult> {
     });
   });
 }
+
+export type EbayCard = { itemId: string; productName: string; price: string | null; currency: "USD" | null };
+
+// Asks the extension to search eBay in a background tab; eBay blocks the same search from Riven's server.
+// Resolves to no cards when the extension is missing or the search fails.
+export function searchEbayWithExtension(query: string): Promise<EbayCard[]> {
+  const runtime = (globalThis as { chrome?: { runtime?: ChromeRuntime } }).chrome?.runtime;
+  const send = runtime?.sendMessage;
+  if (!send) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    send(RIVEN_EXTENSION_ID, { type: "search-ebay", query }, (reply) => {
+      const result = reply as { ok?: boolean; cards?: EbayCard[] } | undefined;
+      resolve(!runtime.lastError && result?.ok && Array.isArray(result.cards) ? result.cards : []);
+    });
+  });
+}
