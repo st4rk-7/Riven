@@ -104,7 +104,7 @@ test("updates current comparisons at the stale deadline and restores them after 
   await page.clock.fastForward(60_000);
   await expect(page.getByText("Stale", { exact: true })).toBeVisible();
   await expect(chart.locator(".recharts-line-dot")).toHaveCount(1);
-  await chart.locator(".recharts-line-dot").hover();
+  await chart.locator(".recharts-line-dot").hover({ force: true }); // the chart re-lays out after the clock jump in headless CI, so skip the stability wait
   await expect(chart.locator(".recharts-tooltip-wrapper")).toContainText("£12.00");
   expect(loads).toBe(1);
 
