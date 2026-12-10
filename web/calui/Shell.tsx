@@ -148,10 +148,11 @@ function ShellMain(props: ShellProps) {
         <div className="bg-default sticky top-0 z-10 mb-4 md:mb-6 lg:mb-8">
           <header className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
             <div className="min-w-0 flex-1">
-              <h1 className="font-sans text-[var(--riven-black)] break-words text-2xl font-semibold tracking-[-0.05em]">
+              {/* Same display face as the landing page headlines */}
+              <h1 className="font-['Instrument_Serif',Georgia,serif] break-words text-[34px] font-normal leading-[1.1] tracking-[-0.01em] text-[var(--riven-blue-deep)] md:text-[40px]">
                 {props.heading}
               </h1>
-              {props.subtitle && <p className="text-default text-sm">{props.subtitle}</p>}
+              {props.subtitle && <p className="text-default mt-1 text-sm">{props.subtitle}</p>}
             </div>
             {props.CTA && <div className="relative shrink-0">{props.CTA}</div>}
           </header>
