@@ -128,7 +128,8 @@ export function Prices() {
         {state.status === "error" && <p className="mt-10 text-red-700" role="alert">Prices could not be loaded. Try again.</p>}
         {state.status === "ready" && (
           <>
-            {available.length > 0 && (
+            {/* "Lowest" only means something within one search; the unsearched list mixes products. */}
+            {searched && available.length > 0 && (
               <section aria-label="Lowest prices" className="mt-10 grid gap-3 sm:grid-cols-3">
                 {lowest.map(({ label, offer }) => (
                   <div key={label} className="rounded-xl bg-[var(--riven-blue-mist)] p-4">
