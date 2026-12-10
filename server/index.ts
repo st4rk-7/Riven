@@ -4,7 +4,8 @@ import fastifyStatic from "@fastify/static";
 import { startScheduledCrawler } from "./crawler.js";
 import { buildApp } from "./app.js";
 import pg from "pg";
-import { registrationSecretCodec, resendRegistrationEmail, startRegistrationMailWorker } from "./registration-mail.js";
+import { registrationSecretCodec, resendEmail, resendRegistrationEmail, startRegistrationMailWorker } from "./registration-mail.js";
+import { startAlertMailWorker } from "./alerts.js";
 
 if (!process.env.DATABASE_URL || !process.env.BETTER_AUTH_SECRET) {
   throw new Error("Set DATABASE_URL and BETTER_AUTH_SECRET in .env before starting the server.");
@@ -26,9 +27,11 @@ const app = buildApp({ database, sharedReadingRetailerIds, trustProxy: process.e
 // Deployments can explicitly enable the Amazon server fallback. eBay stays extension-only.
 const stopCrawler = startScheduledCrawler(database, Number(process.env.CRAWLER_INTERVAL_MS ?? 0));
 let stopMailWorker: (() => void) | undefined;
+let stopAlertWorker: (() => void) | undefined;
 app.addHook("onClose", async () => {
   stopCrawler();
   stopMailWorker?.();
+  stopAlertWorker?.();
   await database.end();
 });
 
@@ -51,6 +54,7 @@ try {
     stopMailWorker = startRegistrationMailWorker(database, mailSender,
       registrationSecretCodec(process.env.BETTER_AUTH_SECRET).decrypt,
       `${new URL(process.env.WEB_ORIGIN ?? "http://127.0.0.1:5173").origin}/app#verify=`);
+    stopAlertWorker = startAlertMailWorker(database, resendEmail(process.env.RESEND_API_KEY ?? "", process.env.RIVEN_MAIL_FROM ?? ""));
   }
 } catch (error) {
   app.log.error(error);

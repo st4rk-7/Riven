@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 
 import type { CollectedObservation, ExtensionOffer } from "../shared/collected-observation.js";
+import { recordAlerts } from "./alerts.js";
 import { linkOffer, type RetailerProduct } from "./matching.js";
 import type { MatchedRules } from "./sources/extract.js";
 
@@ -104,6 +105,7 @@ export async function saveObservation(
     observation.shippingCost, observation.shippingCurrency, observation.condition,
     observation.source, observation.observedAt, observation.matchStatus, observation.collectedVia, parseRules]);
   if (publishReading) await publish(connection, saved.listing_reading_id);
+  await recordAlerts(connection, retailerId, observation, latest);
   return observation;
 }
 
