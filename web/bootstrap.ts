@@ -1,12 +1,3 @@
-// The app and price pages follow the system's light or dark setting; the landing page keeps its own look.
-if (window.location.pathname !== "/") {
-  const dark = window.matchMedia("(prefers-color-scheme: dark)");
-  const apply = () => document.documentElement.classList.toggle("dark", dark.matches);
-  apply();
-  dark.addEventListener("change", apply);
-}
-
-
 const params = new URLSearchParams(window.location.search);
 
 if (params.get("view") === "observation-demo") {
