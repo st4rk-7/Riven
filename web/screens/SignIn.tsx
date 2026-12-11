@@ -1,9 +1,11 @@
 import { useState } from "react";
 
 import { Button } from "@coss/ui/components/button";
-import { Card, CardDescription, CardHeader, CardPanel, CardTitle } from "@coss/ui/components/card";
+import { Card, CardDescription, CardTitle } from "@coss/ui/components/card";
 import { Field, FieldLabel } from "@coss/ui/components/field";
 import { Input } from "@coss/ui/components/input";
+
+const authInputClassName = "rounded-xl border-muted-foreground/80 bg-white text-base shadow-none motion-reduce:transition-none sm:text-base [&>input]:h-11";
 
 // onSignIn resolves to an error message, or null when signed in.
 export function SignIn({ onSignIn, onSignUp, notice, focusEmail = false }: {
@@ -23,18 +25,24 @@ export function SignIn({ onSignIn, onSignUp, notice, focusEmail = false }: {
   const [confirmation, setConfirmation] = useState(false);
 
   return (
-    <div className="flex min-h-svh flex-col items-center justify-center gap-6 bg-[var(--riven-blue-mist)] px-4">
-      <div className="flex items-center gap-2 font-sans font-semibold text-xl tracking-[-0.05em]">
-        <span className="flex size-8 items-center justify-center rounded-xl bg-[var(--riven-blue)] text-white">R</span>
-        Riven
-      </div>
-
-      <Card className="w-full max-w-md rounded-[24px] border border-black/10 bg-white shadow-none">
-        <CardHeader>
-          <CardTitle>{registering ? "Create your workspace" : "Welcome back"}</CardTitle>
-          <CardDescription>{registering ? "Start tracking offers in your own workspace." : "Sign in to see your competitor offers."}</CardDescription>
-        </CardHeader>
-        <CardPanel>
+    <main className="grid min-h-svh place-items-center bg-[var(--riven-blue-mist)] px-4 py-6 font-sans">
+      <Card className="w-full max-w-md gap-6 rounded-3xl border-black/10 bg-white p-6 shadow-sm/5 sm:p-8">
+        <header>
+          <div className="mb-6 flex items-center gap-2.5 text-xl font-semibold tracking-tight">
+            <img src="/icon.png" alt="" width={32} height={32} className="size-8 shrink-0 rounded-md" />
+            Riven
+          </div>
+          <CardTitle
+            render={<h1 />}
+            className="text-balance text-4xl font-normal leading-none [font-family:'Instrument_Serif',Georgia,serif] sm:text-5xl"
+          >
+            {registering ? "Create your workspace" : "Sign in to Riven"}
+          </CardTitle>
+          <CardDescription className="mt-2 leading-relaxed">
+            {registering ? "Start tracking offers in your own workspace." : "Sign in to see your competitor offers."}
+          </CardDescription>
+        </header>
+        <div>
           {confirmation ? <p role="status" className="text-sm">Check your inbox to finish creating your account.</p> : <form
             className="flex flex-col gap-4"
             onSubmit={async (e) => {
@@ -56,27 +64,25 @@ export function SignIn({ onSignIn, onSignUp, notice, focusEmail = false }: {
           >
             {registering && <Field>
               <FieldLabel>Store name</FieldLabel>
-              <Input type="text" size="lg" className="rounded-xl border-black/10 bg-white shadow-none"
+              <Input type="text" className={authInputClassName}
                 autoComplete="organization" required value={retailerName} maxLength={200}
                 onChange={(e) => setRetailerName(e.target.value)} />
             </Field>}
             <Field>
               <FieldLabel>Email</FieldLabel>
-              <Input 
-                type="email" 
+              <Input
+                type="email"
                 autoFocus={focusEmail && !registering}
-                size="lg" 
-                className="rounded-xl border-black/10 bg-white shadow-none" 
-                autoComplete="username" 
-                required value={email} 
+                className={authInputClassName}
+                autoComplete="username"
+                required value={email}
                 onChange={(e) => setEmail(e.target.value)} />
             </Field>
             <Field>
               <FieldLabel>Password</FieldLabel>
               <Input
                 type="password"
-                size="lg"
-                className="rounded-xl border-black/10 bg-white shadow-none"
+                className={authInputClassName}
                 autoComplete={registering ? "new-password" : "current-password"}
                 required
                 minLength={registering ? 12 : undefined}
@@ -92,19 +98,29 @@ export function SignIn({ onSignIn, onSignUp, notice, focusEmail = false }: {
             )}
             <Button
               type="submit"
-              className="h-11 w-full rounded-xl font-semibold tracking-[-0.03em] shadow-none transition-colors"
+              className="h-auto min-h-11 w-full rounded-xl py-2 font-semibold shadow-none transition-colors motion-reduce:transition-none sm:h-auto"
               disabled={busy}
             >
               {busy ? (registering ? "Creating account…" : "Signing in…") : (registering ? "Create account" : "Sign in")}
             </Button>
           </form>}
-        </CardPanel>
+        </div>
+        <footer className="border-t border-black/10 pt-2">
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto min-h-11 max-w-full whitespace-normal px-0 py-2 text-left text-sm font-normal text-muted-foreground hover:no-underline motion-reduce:transition-none sm:h-auto"
+            onClick={() => { setRegistering(!registering); setConfirmation(false); setError(null); setPassword(""); }}
+          >
+            <span>
+              {registering ? "Already have an account?" : "New to Riven?"}{" "}
+              <span className="font-semibold text-[var(--riven-blue-deep)] underline">
+                {registering ? "Sign in" : "Create an account"}
+              </span>
+            </span>
+          </Button>
+        </footer>
       </Card>
-
-      <button type="button" className="text-sm font-medium text-[var(--riven-blue-deep)] underline"
-        onClick={() => { setRegistering(!registering); setConfirmation(false); setError(null); setPassword(""); }}>
-        {registering ? "Already have an account? Sign in" : "New to Riven? Create an account"}
-      </button>
-    </div>
+    </main>
   );
 }
