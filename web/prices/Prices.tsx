@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import { convert, type Rates } from "./convert";
+import { convert, shortName, type Rates } from "./convert";
 
 // Public price comparison (no sign-in), laid out like a shopping comparison site:
 // /prices (search, products with their lowest price, latest changes), /prices/product/:id, /prices/changes.
@@ -18,6 +18,15 @@ type Change = {
 
 const CURRENCIES = ["GBP", "USD", "EUR", "SGD"];
 const STALE_MS = 12 * 60 * 60 * 1000;
+
+function ChangeBadge({ pct }: { pct: number }) {
+  const down = pct < 0;
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${down ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-800"}`}>
+      {down ? "▼" : "▲"} {Math.abs(pct).toFixed(1)}%
+    </span>
+  );
+}
 
 function money(amount: number | string, currency: string | null) {
   const value = typeof amount === "number" ? amount.toFixed(2) : amount;
@@ -134,11 +143,10 @@ function ChangeList({ changes, to, rates, showProduct }: { changes: Change[]; to
     <ul className="mt-3 divide-y divide-neutral-200 border-y border-neutral-200">
       {changes.map((change) => {
         const pct = ((Number(change.price) - Number(change.previousPrice)) / Number(change.previousPrice)) * 100;
-        const down = pct < 0;
         return (
           <li key={`${change.source}|${change.url}|${change.changedAt}`} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
-              {showProduct && <a href={`/prices/product/${change.productId}`} className="font-medium hover:underline">{change.productName}</a>}
+              {showProduct && <a href={`/prices/product/${change.productId}`} className="font-semibold hover:underline">{shortName(change.productName)}</a>}
               <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-neutral-600">
                 <Platform source={change.source} />
                 {change.seller && <span>{change.seller}</span>}
@@ -149,7 +157,8 @@ function ChangeList({ changes, to, rates, showProduct }: { changes: Change[]; to
             <div className="flex items-baseline gap-3 tabular-nums sm:justify-end">
               <span className="text-lg font-semibold">{money(change.price, change.currency)}</span>
               <span className="text-sm text-neutral-400 line-through">{money(change.previousPrice, change.currency)}</span>
-              <span className={`text-sm font-semibold ${down ? "text-emerald-700" : "text-red-700"}`}>{down ? "▼" : "▲"} {Math.abs(pct).toFixed(1)}%</span>
+              <ChangeBadge pct={pct} />
+              {showProduct && <a href={`/prices/product/${change.productId}`} className="text-sm text-[var(--riven-blue-deep)] hover:underline">Compare all offers →</a>}
             </div>
           </li>
         );
@@ -168,6 +177,15 @@ function Home({ currency }: { currency: string }) {
   const q = new URLSearchParams(window.location.search).get("q") ?? "";
   const products = useJson<{ products: Product[]; rates: Rates | null }>(`/api/v1/public/products?q=${encodeURIComponent(q)}`);
   const changes = useJson<{ changes: Change[]; rates: Rates | null }>("/api/v1/public/price-changes");
+  // Newest change per product, as a % badge on its card.
+  const latestChange = new Map<string, number>();
+  if (changes.status === "ready") {
+    for (const change of changes.data.changes) {
+      if (!latestChange.has(change.productId)) {
+        latestChange.set(change.productId, ((Number(change.price) - Number(change.previousPrice)) / Number(change.previousPrice)) * 100);
+      }
+    }
+  }
   return (
     <>
       <section className="pt-10 md:pt-14">
@@ -191,19 +209,26 @@ function Home({ currency }: { currency: string }) {
                 const platforms = [...new Set(product.offers.map((offer) => offer.source))];
                 const prices = product.offers.flatMap((offer) => { const v = offer.availability === "out_of_stock" ? null : convert(offer, currency, products.data.rates); return v === null ? [] : [v]; });
                 const range = prices.length ? [Math.min(...prices), Math.max(...prices)] : null;
+                const inStock = product.offers.filter((offer) => offer.availability === "in_stock").length;
+                const change = latestChange.get(product.id);
                 return (
                   <li key={product.id}>
                     <a href={`/prices/product/${product.id}`} className="flex h-full flex-col rounded-xl border border-neutral-200 p-4 transition hover:border-[var(--riven-blue-deep)] hover:shadow-sm">
-                      {product.brand && <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
-                      <p className="mt-1 line-clamp-2 font-medium leading-snug">{product.name}</p>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          {product.brand && <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
+                          <p className="mt-1 line-clamp-2 text-lg font-semibold leading-snug">{shortName(product.name)}</p>
+                        </div>
+                        {change !== undefined && <ChangeBadge pct={change} />}
+                      </div>
                       <div className="mt-auto pt-4">
-                        <p className="text-xs text-neutral-500">{range && range[0] !== range[1] ? `Price range across ${product.offers.length} offers` : "Lowest price"}</p>
+                        <p className="text-xs text-neutral-500">{range && product.offers.length > 1 ? `Price range across ${product.offers.length} offers` : "Price"}</p>
                         <p className="text-2xl font-semibold tabular-nums">
                           {lowest ? money(convert(lowest, currency, products.data.rates)!, currency) : "—"}
                           {range && range[0] !== range[1] && <span className="text-base font-normal text-neutral-500"> – {money(range[1], currency)}</span>}
                         </p>
-                        {lowest && <p className="truncate text-sm text-neutral-600">from {lowest.seller ?? "a seller"} on {lowest.source}</p>}
-                        <p className="mt-2 text-xs text-neutral-500">{product.offers.length} offer{product.offers.length === 1 ? "" : "s"} · {platforms.join(", ")}</p>
+                        <p className={`mt-1 text-sm ${inStock ? "text-emerald-800" : "text-neutral-500"}`}>In stock at {inStock} of {product.offers.length}</p>
+                        <p className="mt-2 text-xs text-neutral-500">{platforms.join(" · ")}</p>
                       </div>
                     </a>
                   </li>
@@ -335,7 +360,7 @@ function ProductPage({ id, currency }: { id: string; currency: string }) {
       <section className="mt-4 grid gap-6 lg:grid-cols-[1fr_auto] lg:items-end">
         <div>
           {product.brand && <p className="font-mono text-xs uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
-          <h1 className="font-display mt-1 text-[clamp(36px,5vw,3.5rem)] leading-[1]">{product.name}</h1>
+          <h1 className="font-display mt-1 text-[clamp(36px,5vw,3.5rem)] leading-[1]">{shortName(product.name)}</h1>
         </div>
         <div className="rounded-xl bg-[var(--riven-blue-mist)] px-5 py-4">
           <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Lowest of {offers.length} offer{offers.length === 1 ? "" : "s"}</p>
