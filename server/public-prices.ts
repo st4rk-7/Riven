@@ -17,6 +17,7 @@ export type PublicOffer = {
   availability: string; seller: string | null; condition: string | null; checkedAt: string;
 };
 export type PublicProduct = { id: string; name: string; brand: string; offers: PublicOffer[] };
+export type PricePoint = { source: string; itemId: string; seller: string | null; price: string; currency: string | null; checkedAt: string };
 export type PriceChange = {
   productId: string; productName: string; source: string; url: string | null; seller: string | null;
   price: string; previousPrice: string; currency: string | null; availability: string; changedAt: string;
@@ -83,6 +84,28 @@ export async function publicProduct(database: Pool, trusted: string[], productId
   return group(rows)[0] ?? null;
 }
 
+// Every public priced reading of a catalogue product's confirmed offers in the last 90 days, oldest first.
+export async function publicPriceHistory(database: Pool, trusted: string[], productId: string): Promise<PricePoint[]> {
+  if (trusted.length === 0) return [];
+  const { rows } = await database.query<{ source: string; item_id: string; observed_at: Date; reading: Record<string, string | null> }>(
+    `WITH tracked AS (
+       SELECT DISTINCT ON (o.source, o.item_id) o.source, o.item_id, o.match_status
+         FROM observations o JOIN products p ON p.id = o.product_id AND p.retailer_id = o.retailer_id
+        WHERE o.retailer_id = ANY($1::text[]) AND o.product_id = $2
+        ORDER BY o.source, o.item_id, o.observed_at DESC, o.id
+     )
+     SELECT r.source, r.item_id, r.observed_at, r.reading
+       FROM listing_readings r JOIN tracked t ON t.source = r.source AND t.item_id = r.item_id AND t.match_status = 'confirmed'
+      WHERE r.is_public AND r.reading->>'price' IS NOT NULL AND r.observed_at > now() - interval '90 days'
+      ORDER BY r.observed_at, r.id
+      LIMIT 2000`,
+    [trusted, productId]);
+  return rows.map((row) => ({
+    source: row.source, itemId: row.item_id, seller: row.reading.seller ?? null, price: row.reading.price!,
+    currency: row.reading.currency ?? null, checkedAt: row.observed_at.toISOString(),
+  }));
+}
+
 // Consecutive public readings of a catalogue listing whose price changed, newest first.
 export async function recentPriceChanges(database: Pool, trusted: string[], productId: string | null = null): Promise<PriceChange[]> {
   if (trusted.length === 0) return [];
@@ -135,9 +158,10 @@ export function registerPublicPriceRoutes(app: FastifyInstance, database: Pool, 
 
   app.get("/api/v1/public/products/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
-    const [product, changes, rates] = await Promise.all([
-      publicProduct(database, trusted, id), recentPriceChanges(database, trusted, id), currentRates()]);
-    return product ? { product, changes, rates } : reply.code(404).send({ code: "NOT_FOUND", message: "Product not found." });
+    const [product, changes, history, rates] = await Promise.all([
+      publicProduct(database, trusted, id), recentPriceChanges(database, trusted, id),
+      publicPriceHistory(database, trusted, id), currentRates()]);
+    return product ? { product, changes, history, rates } : reply.code(404).send({ code: "NOT_FOUND", message: "Product not found." });
   });
 
   app.get("/api/v1/public/price-changes", async () => {
