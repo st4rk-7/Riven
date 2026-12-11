@@ -8,3 +8,10 @@ export function convert(offer: { price: string; currency: string | null }, to: s
   const target = rates?.perEuro[to];
   return from && target ? (amount / from) * target : null;
 }
+
+// Marketplace-style titles are long ("Google Pixel 10 - Unlocked Android Smartphone with ..."); show the product name part.
+export function shortName(name: string) {
+  const cut = name.split(/\s[-–|:]\s|,\s|\s\(/)[0].trim();
+  const short = cut.length >= 6 ? cut : name;
+  return short.length > 70 ? `${short.slice(0, 67).trimEnd()}…` : short;
+}

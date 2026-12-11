@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 // @ts-expect-error The standalone migration runner is JavaScript.
 import { migrate } from "../scripts/migrate.mjs";
-import { convert } from "../web/prices/convert.js";
+import { convert, shortName } from "../web/prices/convert.js";
 import { publicPriceHistory, publicProduct, recentPriceChanges, searchPublicProducts, searchWords } from "./public-prices.js";
 
 describe("public price helpers", () => {
@@ -78,5 +78,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("public catalogue", () => {
     expect(await recentPriceChanges(database, [trusted])).toEqual([expect.objectContaining({
       productId: kettle, productName: "Zebrawidget Kettle", price: "27.00", previousPrice: "30.00", currency: "GBP",
     })]);
+  });
+});
+
+describe("shortName", () => {
+  it("keeps the product name part of a marketplace title", () => {
+    expect(shortName("Google Pixel 10 - Unlocked Android Smartphone with Gemini, 128GB")).toBe("Google Pixel 10");
+    expect(shortName("Sony WH-1000XM6 Flagship Wireless Noise Cancelling Headphones, Black")).toBe("Sony WH-1000XM6 Flagship Wireless Noise Cancelling Headphones");
+    expect(shortName("Russell Hobbs Kettle (Fast Boil 3KW)")).toBe("Russell Hobbs Kettle");
+    expect(shortName("MX Master 3S Wireless Mouse")).toBe("MX Master 3S Wireless Mouse");
   });
 });
