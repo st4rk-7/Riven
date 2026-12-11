@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { convert, type Rates } from "./convert";
 
@@ -9,6 +10,7 @@ type Offer = {
   availability: string; seller: string | null; condition: string | null; checkedAt: string;
 };
 type Product = { id: string; name: string; brand: string; offers: Offer[] };
+type PricePoint = { source: string; itemId: string; seller: string | null; price: string; currency: string | null; checkedAt: string };
 type Change = {
   productId: string; productName: string; source: string; url: string | null; seller: string | null;
   price: string; previousPrice: string; currency: string | null; availability: string; changedAt: string;
@@ -187,15 +189,18 @@ function Home({ currency }: { currency: string }) {
               {products.data.products.map((product) => {
                 const lowest = lowestOffer(product.offers, currency, products.data.rates);
                 const platforms = [...new Set(product.offers.map((offer) => offer.source))];
+                const prices = product.offers.flatMap((offer) => { const v = offer.availability === "out_of_stock" ? null : convert(offer, currency, products.data.rates); return v === null ? [] : [v]; });
+                const range = prices.length ? [Math.min(...prices), Math.max(...prices)] : null;
                 return (
                   <li key={product.id}>
                     <a href={`/prices/product/${product.id}`} className="flex h-full flex-col rounded-xl border border-neutral-200 p-4 transition hover:border-[var(--riven-blue-deep)] hover:shadow-sm">
                       {product.brand && <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
                       <p className="mt-1 line-clamp-2 font-medium leading-snug">{product.name}</p>
                       <div className="mt-auto pt-4">
-                        <p className="text-xs text-neutral-500">Lowest price</p>
+                        <p className="text-xs text-neutral-500">{range && range[0] !== range[1] ? `Price range across ${product.offers.length} offers` : "Lowest price"}</p>
                         <p className="text-2xl font-semibold tabular-nums">
                           {lowest ? money(convert(lowest, currency, products.data.rates)!, currency) : "—"}
+                          {range && range[0] !== range[1] && <span className="text-base font-normal text-neutral-500"> – {money(range[1], currency)}</span>}
                         </p>
                         {lowest && <p className="truncate text-sm text-neutral-600">from {lowest.seller ?? "a seller"} on {lowest.source}</p>}
                         <p className="mt-2 text-xs text-neutral-500">{product.offers.length} offer{product.offers.length === 1 ? "" : "s"} · {platforms.join(", ")}</p>
@@ -220,63 +225,160 @@ function Home({ currency }: { currency: string }) {
   );
 }
 
+const LINE_COLOURS = ["#095fdf", "#0c0c0c", "#0b9f6e", "#c2410c", "#7c3aed", "#0891b2", "#b91c1c", "#64748b"];
+const listingKey = (o: { source: string; itemId: string }) => `${o.source}|${o.itemId}`;
+
+// Change since this offer's previous different price, in its own currency.
+function lastChange(offer: Offer, history: PricePoint[]) {
+  const points = history.filter((p) => listingKey(p) === listingKey(offer) && p.currency === offer.currency);
+  const current = Number(offer.price);
+  for (let i = points.length - 1; i >= 0; i--) {
+    const previous = Number(points[i].price);
+    if (previous !== current) return { amount: current - previous, pct: ((current - previous) / previous) * 100 };
+  }
+  return null;
+}
+
+function Insight({ label, value, detail }: { label: string; value: string; detail?: string }) {
+  return (
+    <div className="rounded-xl border border-neutral-200 p-4">
+      <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-neutral-500">{label}</p>
+      <p className="mt-1 text-xl font-semibold tabular-nums">{value}</p>
+      {detail && <p className="mt-0.5 text-sm text-neutral-600">{detail}</p>}
+    </div>
+  );
+}
+
+function HistoryChart({ offers, history, to, rates }: { offers: Offer[]; history: PricePoint[]; to: string; rates: Rates | null }) {
+  const series = offers.map((offer, i) => ({ key: listingKey(offer), name: `${offer.seller ?? "Seller"} · ${offer.source}`, colour: LINE_COLOURS[i % LINE_COLOURS.length] }));
+  const rows = history.flatMap((point) => {
+    const value = convert(point, to, rates);
+    return value === null || !series.some((s) => s.key === listingKey(point)) ? [] : [{ t: Date.parse(point.checkedAt), [listingKey(point)]: Math.round(value * 100) / 100 }];
+  });
+  if (rows.length < 2) return <p className="mt-3 text-sm text-neutral-500">Not enough checks yet to draw a history.</p>;
+  return (
+    <div className="mt-4 h-80 w-full">
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={rows} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
+          <CartesianGrid stroke="#e5e7eb" vertical={false} />
+          <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} minTickGap={48}
+            tickFormatter={(t: number) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" })} fontSize={12} />
+          <YAxis tickFormatter={(v: number) => money(v, to)} width={84} fontSize={12} domain={["auto", "auto"]} />
+          <Tooltip labelFormatter={(t) => new Date(Number(t)).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+            formatter={(v) => money(Number(v), to)} />
+          <Legend wrapperStyle={{ fontSize: 12 }} />
+          {series.map((s) => <Line key={s.key} dataKey={s.key} name={s.name} stroke={s.colour} type="stepAfter" dot={{ r: 2 }} connectNulls isAnimationActive={false} />)}
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function OfferRow({ offer, lowest, history, to, rates }: { offer: Offer; lowest: boolean; history: PricePoint[]; to: string; rates: Rates | null }) {
+  const stale = Date.now() - Date.parse(offer.checkedAt) > STALE_MS;
+  const change = lastChange(offer, history);
+  return (
+    <li className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold">{offer.seller ?? "Seller unknown"}</span>
+          <Platform source={offer.source} />
+          {lowest && <span className="rounded-full bg-[var(--riven-blue-faded)] px-2 py-0.5 text-xs font-semibold">Lowest price</span>}
+        </div>
+        <p className="mt-1 text-sm text-neutral-600">{offer.productName}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-neutral-500">
+          <Stock value={offer.availability} />
+          {offer.condition && <span>{offer.condition}</span>}
+          <span className={stale ? "text-amber-700" : undefined}>Checked {ago(offer.checkedAt)}{stale ? " (may have changed)" : ""}</span>
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-5 sm:justify-end">
+        <div className="text-right">
+          <p className="text-xl font-semibold tabular-nums">{money(offer.price, offer.currency)}</p>
+          {change && (
+            <p className={`text-sm font-semibold tabular-nums ${change.amount < 0 ? "text-emerald-700" : "text-red-700"}`}>
+              {change.amount < 0 ? "▼" : "▲"} {money(Math.abs(change.amount), offer.currency)} · {Math.abs(change.pct).toFixed(1)}%
+            </p>
+          )}
+          <Converted price={offer.price} currency={offer.currency} to={to} rates={rates} />
+        </div>
+        {offer.url && (
+          <a href={offer.url} target="_blank" rel="noopener noreferrer"
+            className="whitespace-nowrap rounded-lg bg-[var(--riven-blue-deep)] px-4 py-2 text-sm font-semibold text-white">Go to shop →</a>
+        )}
+      </div>
+    </li>
+  );
+}
+
 function ProductPage({ id, currency }: { id: string; currency: string }) {
-  const state = useJson<{ product: Product; changes: Change[]; rates: Rates | null }>(`/api/v1/public/products/${encodeURIComponent(id)}`);
+  const state = useJson<{ product: Product; changes: Change[]; history: PricePoint[]; rates: Rates | null }>(`/api/v1/public/products/${encodeURIComponent(id)}`);
+  const [showAll, setShowAll] = useState(false);
   if (state.status !== "ready") return <Status state={state} empty="This product is not in the price list." />;
-  const { product, changes, rates } = state.data;
+  const { product, changes, history, rates } = state.data;
   const offers = byPrice(product.offers, currency, rates);
+  const inStock = offers.filter((offer) => offer.availability !== "out_of_stock");
+  const outOfStock = offers.filter((offer) => offer.availability === "out_of_stock");
   const lowest = lowestOffer(product.offers, currency, rates);
+  const values = inStock.flatMap((offer) => { const v = convert(offer, currency, rates); return v === null ? [] : [v]; });
+  const highest = values.length ? Math.max(...values) : null;
+  const average = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+  const lowestEver = history.reduce<{ value: number; point: PricePoint } | null>((best, point) => {
+    const v = convert(point, currency, rates);
+    return v !== null && (!best || v < best.value) ? { value: v, point } : best;
+  }, null);
+  const lastChecked = offers.reduce((latest, offer) => (offer.checkedAt > latest ? offer.checkedAt : latest), "");
+  const inStockCount = offers.filter((offer) => offer.availability === "in_stock").length;
   return (
     <>
       <p className="pt-6 text-sm"><a href="/prices" className="text-[var(--riven-blue-deep)] hover:underline">← All products</a></p>
-      <section className="mt-4">
-        {product.brand && <p className="font-mono text-xs uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
-        <h1 className="font-display mt-1 text-[clamp(36px,5vw,3.5rem)] leading-[1]">{product.name}</h1>
-        <div className="mt-6 inline-flex flex-col rounded-xl bg-[var(--riven-blue-mist)] px-5 py-4">
-          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Lowest price</p>
+      <section className="mt-4 grid gap-6 lg:grid-cols-[1fr_auto] lg:items-end">
+        <div>
+          {product.brand && <p className="font-mono text-xs uppercase tracking-[0.12em] text-neutral-500">{product.brand}</p>}
+          <h1 className="font-display mt-1 text-[clamp(36px,5vw,3.5rem)] leading-[1]">{product.name}</h1>
+        </div>
+        <div className="rounded-xl bg-[var(--riven-blue-mist)] px-5 py-4">
+          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--riven-blue-deep)]">Lowest of {offers.length} offer{offers.length === 1 ? "" : "s"}</p>
           {lowest ? (
-            <>
-              <p className="mt-1 text-3xl font-semibold tabular-nums">{money(convert(lowest, currency, rates)!, currency)}</p>
-              <p className="text-sm text-neutral-700">from {lowest.seller ?? "a seller"} on {lowest.source}</p>
-            </>
+            <p className="mt-1 text-3xl font-semibold tabular-nums">
+              {money(convert(lowest, currency, rates)!, currency)}
+              {highest !== null && values.length > 1 && <span className="ml-2 text-base font-normal text-neutral-600">up to {money(highest, currency)}</span>}
+            </p>
           ) : <p className="mt-1 text-sm text-neutral-700">No offer in stock right now</p>}
+          <p className="mt-1 text-sm text-emerald-800">In stock at {inStockCount} of {offers.length}</p>
         </div>
       </section>
 
-      <section aria-label="Offers" className="mt-10">
-        <h2 className="text-lg font-semibold">{offers.length} offer{offers.length === 1 ? "" : "s"}, cheapest first</h2>
+      <section aria-label="Compare prices" className="mt-10">
+        <h2 className="text-lg font-semibold">Compare prices</h2>
+        <p className="text-sm text-neutral-500">{offers.length} offers · in stock first, cheapest first</p>
         <ul className="mt-3 divide-y divide-neutral-200 border-y border-neutral-200">
-          {offers.map((offer) => {
-            const stale = Date.now() - Date.parse(offer.checkedAt) > STALE_MS;
-            return (
-              <li key={`${offer.source}|${offer.itemId}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold">{offer.seller ?? "Seller unknown"}</span>
-                    <Platform source={offer.source} />
-                    {lowest === offer && <span className="rounded-full bg-[var(--riven-blue-faded)] px-2 py-0.5 text-xs font-semibold">Lowest</span>}
-                  </div>
-                  <p className="mt-1 text-sm text-neutral-600">{offer.productName}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-neutral-500">
-                    <Stock value={offer.availability} />
-                    {offer.condition && <span>{offer.condition}</span>}
-                    <span className={stale ? "text-amber-700" : undefined}>Checked {ago(offer.checkedAt)}{stale ? " (may have changed)" : ""}</span>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-5 sm:justify-end">
-                  <div className="text-right">
-                    <p className="text-xl font-semibold tabular-nums">{money(offer.price, offer.currency)}</p>
-                    <Converted price={offer.price} currency={offer.currency} to={currency} rates={rates} />
-                  </div>
-                  {offer.url && (
-                    <a href={offer.url} target="_blank" rel="noopener noreferrer"
-                      className="rounded-lg bg-[var(--riven-blue-deep)] px-4 py-2 text-sm font-semibold text-white">Shop</a>
-                  )}
-                </div>
-              </li>
-            );
-          })}
+          {[...inStock, ...(showAll ? outOfStock : [])].map((offer) => (
+            <OfferRow key={listingKey(offer)} offer={offer} lowest={lowest === offer} history={history} to={currency} rates={rates} />
+          ))}
         </ul>
+        {outOfStock.length > 0 && !showAll && (
+          <button type="button" onClick={() => setShowAll(true)} className="mt-3 text-sm font-semibold text-[var(--riven-blue-deep)] hover:underline">
+            Show {outOfStock.length} more out of stock
+          </button>
+        )}
+      </section>
+
+      <section aria-label="Price insights" className="mt-12">
+        <h2 className="text-lg font-semibold">Price insights</h2>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Insight label="Lowest today" value={lowest ? money(convert(lowest, currency, rates)!, currency) : "—"} detail={lowest ? `${lowest.seller ?? "Seller"} · ${lowest.source}` : undefined} />
+          <Insight label="Lowest in 90 days" value={lowestEver ? money(lowestEver.value, currency) : "—"}
+            detail={lowestEver ? `${lowestEver.point.seller ?? "Seller"} · ${new Date(lowestEver.point.checkedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : undefined} />
+          <Insight label="Average across offers" value={average !== null ? money(average, currency) : "—"} detail={`${values.length} in-stock offer${values.length === 1 ? "" : "s"}`} />
+          <Insight label="Last checked" value={lastChecked ? ago(lastChecked) : "—"} detail={lastChecked ? new Date(lastChecked).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : undefined} />
+        </div>
+      </section>
+
+      <section aria-label="Price history" className="mt-12">
+        <h2 className="text-lg font-semibold">Price history</h2>
+        <p className="text-sm text-neutral-500">Each offer’s checked prices over the last 90 days, in {currency}.</p>
+        <HistoryChart offers={offers} history={history} to={currency} rates={rates} />
       </section>
 
       <section aria-label="Price changes for this product" className="mt-12">

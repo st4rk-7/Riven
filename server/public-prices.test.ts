@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // @ts-expect-error The standalone migration runner is JavaScript.
 import { migrate } from "../scripts/migrate.mjs";
 import { convert } from "../web/prices/convert.js";
-import { publicProduct, recentPriceChanges, searchPublicProducts, searchWords } from "./public-prices.js";
+import { publicPriceHistory, publicProduct, recentPriceChanges, searchPublicProducts, searchWords } from "./public-prices.js";
 
 describe("public price helpers", () => {
   it("matches typed wildcards literally and keeps at most eight words", () => {
@@ -64,6 +64,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("public catalogue", () => {
     })] }]);
     expect(await searchPublicProducts(database, [], "zebrawidget")).toEqual([]);
     expect(await publicProduct(database, [trusted], hidden)).toBeNull();
+  });
+
+  it("returns the price history of confirmed offers only, oldest first", async () => {
+    // Move the fixed test dates into the 90-day window, keeping their order.
+    await database.query("UPDATE listing_readings SET observed_at = observed_at + (now() - timestamptz '2026-12-03') WHERE item_id LIKE 'B0PUB%'");
+    const history = await publicPriceHistory(database, [trusted], kettle);
+    expect(history.map((p) => [p.itemId, p.price])).toEqual([[item(1), "30.00"], [item(1), "27.00"]]);
+    expect(await publicPriceHistory(database, [], kettle)).toEqual([]);
   });
 
   it("reports price changes between consecutive public readings", async () => {

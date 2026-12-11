@@ -828,8 +828,11 @@ A `q` longer than 120 characters returns `400 INVALID_QUERY`.
 
 ### GET /api/v1/public/products/:id
 
-`{ "product": {...}, "changes": [...], "rates": {...} }` for one catalogue
-product, or `404 NOT_FOUND`.
+`{ "product": {...}, "changes": [...], "history": [...], "rates": {...} }`
+for one catalogue product, or `404 NOT_FOUND`. `history` holds every public
+priced reading of its confirmed offers in the last 90 days, oldest first
+(`source`, `itemId`, `seller`, `price`, `currency`, `checkedAt`), used for the
+price history chart, the lowest price in 90 days and each offer's last change.
 
 ### GET /api/v1/public/price-changes
 
