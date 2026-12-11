@@ -110,8 +110,9 @@ the last 6 hours stores no new observation; its attempt is still recorded (RIV-4
 
 Alerts (FR-08, migration 018) are decided in the same transaction when a new
 observation of a confirmed offer is saved, by comparing it with the listing's
-previous observation: a price that crosses below the product's own price, a
-price change of 5% or more in one currency, or a change between in stock and
+previous observation: a price that crosses below the product's own price
+(converted into the own price's currency with the cached ECB daily rates; no
+alert when a currency has no rate), a price change of 5% or more in one currency, or a change between in stock and
 out of stock. `alerts` is unique on (observation, kind), so one reading never
 alerts twice for one condition. A worker sends one summary email per retailer
 every minute to its verified users through Resend; a failed send is retried

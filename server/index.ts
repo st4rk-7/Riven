@@ -6,6 +6,7 @@ import { buildApp } from "./app.js";
 import pg from "pg";
 import { registrationSecretCodec, resendEmail, resendRegistrationEmail, startRegistrationMailWorker } from "./registration-mail.js";
 import { startAlertMailWorker } from "./alerts.js";
+import { currentRates } from "./rates.js";
 
 if (!process.env.DATABASE_URL || !process.env.BETTER_AUTH_SECRET) {
   throw new Error("Set DATABASE_URL and BETTER_AUTH_SECRET in .env before starting the server.");
@@ -25,6 +26,8 @@ const app = buildApp({ database, sharedReadingRetailerIds, trustProxy: process.e
   sendRegistrationEmail: mailSender,
 } });
 // Deployments can explicitly enable the Amazon server fallback. eBay stays extension-only.
+// Warm the exchange-rate cache that alerts read inside save transactions.
+void currentRates();
 const stopCrawler = startScheduledCrawler(database, Number(process.env.CRAWLER_INTERVAL_MS ?? 0));
 let stopMailWorker: (() => void) | undefined;
 let stopAlertWorker: (() => void) | undefined;
