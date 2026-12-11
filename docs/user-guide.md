@@ -14,7 +14,7 @@ Riven shows what your competitors charge for the products you sell, and whether 
 1. Open https://riven.sbs/app.
 2. Enter your email and password, then select **Sign in**.
 
-You see only your own products and offers. The Riven logo and name are on the left of the header. To sign out, select **Sign out** on the right, then select **Yes, sign out**. Choose **Cancel** or press Escape before confirming to return to your workspace. If Riven cannot confirm the result, follow the dialog prompt to check your session again or retry sign-out.
+You see only your own products and offers. The Riven logo and name are at the top of the left sidebar (on a phone, in the top bar). To sign out, select **Sign out** at the bottom of the left sidebar (on a phone, at the right of the bar under the header), then select **Yes, sign out**. Choose **Cancel** or press Escape before confirming to return to your workspace. If Riven cannot confirm the result, follow the dialog prompt to check your session again or retry sign-out.
 
 ## 3. Add a product
 

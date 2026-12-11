@@ -163,8 +163,13 @@ function WorkspaceNavigation({
   return (
     <nav
       aria-label="Workspace navigation"
-      className="flex shrink-0 flex-wrap justify-between gap-2 border-b border-subtle bg-cal-muted px-4 py-2 lg:sticky lg:top-16 lg:h-[calc(100dvh_-_var(--spacing)*16)] lg:w-44 lg:flex-col lg:flex-nowrap lg:overflow-y-auto lg:border-r lg:border-b-0 lg:bg-[var(--riven-blue-mist)] lg:px-3 lg:py-4"
+      className="flex shrink-0 flex-wrap justify-between gap-2 border-b border-subtle bg-cal-muted px-4 py-2 lg:sticky lg:top-0 lg:h-dvh lg:w-56 lg:flex-col lg:flex-nowrap lg:overflow-y-auto lg:border-b-0 lg:bg-transparent lg:px-3 lg:py-4"
     >
+      {/* Desktop: the sidebar carries the brand, like the Cal.com shell; phones use the top bar instead. */}
+      <div className="hidden min-h-11 items-center gap-2 px-2 lg:mb-2 lg:flex">
+        <img src="/icon.png" alt="" width={28} height={28} className="size-7 shrink-0 rounded-md" />
+        <span className="text-base font-semibold text-emphasis">Riven</span>
+      </div>
       <div className="flex flex-wrap gap-2 lg:flex-col">
         {nav.map((item) => <NavigationItem key={item.name} item={item} />)}
       </div>
@@ -173,6 +178,10 @@ function WorkspaceNavigation({
           {bottomNav.map((item) => <NavigationItem key={item.name} item={item} />)}
         </div>
       )}
+      {/* One Sign out control: right of the nav bar on small screens, bottom of the sidebar on desktop. */}
+      <div className="flex lg:mt-auto lg:flex-col">
+        <SignOutButton />
+      </div>
     </nav>
   );
 }
@@ -192,7 +201,7 @@ function ShellMain(props: ShellProps) {
   return (
     <>
       {props.heading && (
-        <div className="mb-4 bg-default md:mb-6 lg:sticky lg:top-16 lg:z-10 lg:mb-8">
+        <div className="mb-4 bg-default md:mb-6 lg:sticky lg:top-0 lg:z-10 lg:mb-8">
           <header className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-[1_1_var(--container-sm)]">
               {/* Same display face as the landing page headlines */}
@@ -228,17 +237,17 @@ export default function Shell(props: ShellProps) {
       <SignOutDialog onSignOut={props.onSignOut} onCheckSignOutSession={props.onCheckSignOutSession}>
         <header
           aria-label="Riven workspace"
-          className="sticky top-0 z-20 grid h-16 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-subtle bg-[var(--riven-blue-mist)] px-4 lg:px-6"
+          className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-3 border-b border-subtle bg-[var(--riven-blue-mist)] px-4 lg:hidden"
         >
           <div className="flex min-w-0 items-center gap-2">
             <img src="/icon.png" alt="" width={32} height={32} className="size-8 shrink-0 rounded-md" />
             <span className="text-sm font-semibold text-emphasis">Riven</span>
           </div>
-          <SignOutButton />
         </header>
-        <div className="flex flex-1 flex-col lg:flex-row" data-testid="dashboard-shell">
+        <div className="flex flex-1 flex-col lg:flex-row lg:bg-[var(--riven-blue-mist)]" data-testid="dashboard-shell">
           <WorkspaceNavigation nav={props.nav} bottomNav={props.bottomNav} />
-          <main ref={mainContent} id="main-content" tabIndex={-1} className="relative z-0 min-w-0 flex-1 bg-default focus:outline-none">
+          {/* Desktop: content sits in a rounded panel beside the sidebar. */}
+          <main ref={mainContent} id="main-content" tabIndex={-1} className="relative z-0 min-w-0 flex-1 bg-default focus:outline-none lg:my-2 lg:mr-2 lg:rounded-xl lg:border lg:border-subtle">
             <div className="mx-auto w-full max-w-6xl p-4 lg:p-6">
               <ShellMain {...props} />
             </div>

@@ -239,10 +239,11 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
     const nav = page.getByRole("navigation", { name: "Workspace navigation" });
     const products = nav.getByRole("link", { name: "Products", exact: true });
     const banner = page.getByRole("banner", { name: "Riven workspace" });
-    const signOut = banner.getByRole("button", { name: "Sign out", exact: true });
-    const workspaceName = banner.getByText(retailer.workspaceName, { exact: true });
-    const brand = banner.getByText("Riven", { exact: true });
-    const logo = banner.locator("img");
+    const signOut = nav.getByRole("button", { name: "Sign out", exact: true });
+    const workspaceName = page.getByText(retailer.workspaceName, { exact: true });
+    // The brand is in the top bar on small screens and at the top of the sidebar on desktop.
+    const brand = page.getByText("Riven", { exact: true }).locator("visible=true");
+    const logo = page.locator('img[src="/icon.png"]').locator("visible=true");
     await expect(logo).toHaveAttribute("src", "/icon.png");
     const loadTime = await page.evaluate(() => performance.timeOrigin);
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -260,15 +261,32 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
       const accountAction = (await signOut.boundingBox())!;
       const brandBox = (await brand.boundingBox())!;
       const logoBox = (await logo.boundingBox())!;
-      const headerBox = (await banner.boundingBox())!;
-      expect(headerBox.height).toBe(64);
-      for (const box of [accountAction, brandBox, logoBox]) {
-        expect(Math.abs(box.y + box.height / 2 - (headerBox.y + headerBox.height / 2))).toBeLessThanOrEqual(1);
-      }
+      const productsBox = (await products.boundingBox())!;
+      const navBox = (await nav.boundingBox())!;
       expect(logoBox.x + logoBox.width).toBeLessThan(brandBox.x);
-      expect(brandBox.x + brandBox.width).toBeLessThan(accountAction.x);
       expect(brandBox.x).toBeLessThan(width / 2);
-      expect(accountAction.x + accountAction.width).toBeGreaterThan(width / 2);
+      if (width >= 1024) {
+        // Desktop: no top bar; the brand heads the sidebar.
+        await expect(banner).toBeHidden();
+        expect(logoBox.y + logoBox.height).toBeLessThanOrEqual(productsBox.y);
+        expect(logoBox.x).toBeGreaterThanOrEqual(navBox.x);
+      } else {
+        const headerBox = (await banner.boundingBox())!;
+        expect(headerBox.height).toBe(64);
+        for (const box of [brandBox, logoBox]) {
+          expect(Math.abs(box.y + box.height / 2 - (headerBox.y + headerBox.height / 2))).toBeLessThanOrEqual(1);
+        }
+      }
+      if (width >= 1024) {
+        // Desktop: Sign out sits at the bottom of the sidebar, below Products.
+        expect(accountAction.y).toBeGreaterThan(productsBox.y + productsBox.height);
+        expect(accountAction.y + accountAction.height).toBeLessThanOrEqual(navBox.y + navBox.height);
+      } else {
+        // Small screens: Sign out sits on the right of the navigation bar, level with Products.
+        expect(accountAction.x).toBeGreaterThan(productsBox.x + productsBox.width);
+        expect(accountAction.x + accountAction.width).toBeGreaterThan(width / 2);
+        expect(Math.abs(accountAction.y + accountAction.height / 2 - (productsBox.y + productsBox.height / 2))).toBeLessThanOrEqual(1);
+      }
       await expect(products).toHaveAttribute("aria-current", "page");
       await expect(products).toHaveCSS("font-weight", "600");
       await expect(products).toHaveCSS("transition-duration", "0s");
@@ -279,7 +297,7 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
       }
 
       await page.getByRole("link", { name: "Skip to main content" }).focus();
-      for (const control of [signOut, products]) {
+      for (const control of [products, signOut]) {
         await page.keyboard.press("Tab");
         await expect(control).toBeFocused();
       }
@@ -291,7 +309,7 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
         const mainBox = (await page.getByRole("main").boundingBox())!;
         const titleRow = page.getByRole("heading", { name: "Products", exact: true, level: 1 }).locator("../..");
         const titleRowBox = (await titleRow.boundingBox())!;
-        expect(navBox.width).toBe(176);
+        expect(navBox.width).toBe(224);
         expect(productLink.x).toBeGreaterThan(navBox.x);
         expect(productLink.x + productLink.width).toBeLessThan(navBox.x + navBox.width);
         expect(mainBox.x).toBe(navBox.x + navBox.width);

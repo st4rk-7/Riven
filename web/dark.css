@@ -1,0 +1,29 @@
+/* Dark mode for the app and the price pages. bootstrap.ts adds .dark from the system setting;
+   the landing page keeps its own light design. Cal and coss tokens already have dark values. */
+.dark {
+  color-scheme: dark;
+  --riven-blue-mist: #0f2236;
+  --riven-blue-faded: #1d4f86;
+  --riven-black: #f3f4f6;
+}
+.dark body { background-color: var(--cal-bg); color: var(--cal-text); }
+
+/* Light utilities used directly on some screens. */
+.dark .bg-white { background-color: var(--cal-bg); }
+.dark .text-neutral-400, .dark .text-neutral-500 { color: #a3a3a3; }
+.dark .text-neutral-600, .dark .text-neutral-700 { color: #d4d4d4; }
+.dark .border-neutral-200, .dark .border-neutral-300, .dark .border-black\/10 { border-color: #333333; }
+.dark .divide-neutral-200 > :not(:last-child) { border-color: #333333; }
+.dark .bg-neutral-100, .dark .bg-neutral-200 { background-color: #262626; }
+.dark .bg-emerald-50 { background-color: #06301f; }
+.dark .text-emerald-700, .dark .text-emerald-800 { color: #6ee7b7; }
+.dark .bg-red-50 { background-color: #3a1212; }
+.dark .text-red-700, .dark .text-red-800 { color: #fca5a5; }
+.dark .text-amber-700 { color: #fbbf24; }
+
+/* Riven blue stays the button colour; blue text gets lighter so small links stay readable. */
+.dark .text-\[var\(--riven-blue-deep\)\] { color: #7fb0ff; }
+.dark .bg-\[var\(--riven-white\)\] { background-color: #1a1a1a; }
+.dark .border-black\/20 { border-color: #444444; }
+/* Inverted badges (black fill, white text) become light fill, dark text. */
+.dark .bg-\[var\(--riven-black\)\].text-\[var\(--riven-white\)\] { color: #0c0c0c; }
