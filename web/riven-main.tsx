@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 
-import Shell from "./calui/Shell";
+import Shell, { type SignOutSessionStatus } from "./calui/Shell";
 import { Button } from "./calui/Button";
 import { api, ApiError, type NewProductInput, type ProductEditInput, type Session } from "./riven-api";
 import { applyFreshnessDeadlines, buildCatalog, UNLINKED_ID, type Product } from "./data";
@@ -21,10 +21,13 @@ type Page =
   | { name: "search" }
   | { name: "add" }
   | { name: "competitors"; productId: string }
-  | { name: "detail"; productId: string; offerId: string };
+  | { name: "detail"; productId: string; offerId: string; fromOfferList?: boolean };
 
 const DEFAULT_PAGE: Page = { name: "search" };
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const SIGN_OUT_TIMEOUT_MS = 10_000;
+const SESSION_CHECK_TIMEOUT_MS = 5_000;
+const shellActionClass = "min-h-11 min-w-11 motion-reduce:transition-none";
 
 function readHistoryPage(state: unknown): Page | null {
   if (!state || typeof state !== "object") return null;
@@ -57,6 +60,7 @@ function readHistoryPage(state: unknown): Page | null {
       name: "detail",
       productId: page.productId,
       offerId: page.offerId,
+      fromOfferList: page.fromOfferList === true,
     };
   }
 
@@ -72,6 +76,7 @@ function RivenApp() {
   const [session, setSession] = useState<Session | null | "checking">(
     "checking",
   );
+  const [focusAfterSignOut, setFocusAfterSignOut] = useState(false);
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(DEFAULT_PAGE);
   const [catalog, setCatalog] = useState<CatalogState>({
@@ -324,6 +329,24 @@ function RivenApp() {
     navigate(DEFAULT_PAGE);
   }
 
+  function finishSignOut() {
+    setFocusAfterSignOut(true);
+    setSession(null);
+  }
+
+  async function checkSignOutSession(): Promise<SignOutSessionStatus> {
+    try {
+      await api.me(AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS));
+      return "active";
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        finishSignOut();
+        return "ended";
+      }
+      return "unknown";
+    }
+  }
+
   if (session === "checking") {
     return (
       <div
@@ -338,6 +361,7 @@ function RivenApp() {
   if (session === null) {
     return (
       <SignIn
+        focusEmail={focusAfterSignOut}
         notice={verificationError}
         onSignUp={async (retailerName, email, password) => {
           try {
@@ -352,6 +376,7 @@ function RivenApp() {
         onSignIn={async (email, password) => {
           try {
             setSession(await api.signIn(email, password));
+            setFocusAfterSignOut(false);
             navigate(DEFAULT_PAGE, "replace");
             return null;
           } catch (error) {
@@ -392,32 +417,35 @@ function RivenApp() {
       ? "Search products and view competitor offers"
       : page.name === "add"
         ? "Add a product you sell to start tracking competitors"
-        : product?.name ?? "";
+        : page.name === "detail"
+          ? product?.name
+          : undefined;
 
   return (
     <Shell
-      userName={session.retailer.name}
       heading={heading}
       subtitle={subtitle}
       nav={[
         {
           name: "Products",
           icon: "package",
+          href: "/app",
           current: page.name === "search",
           onClick: goToProducts,
         },
       ]}
       bottomNav={[]}
-      onSignOut={() => {
-        // Clear the screen even if the request fails; the cookie expires on its own.
-        void api.signOut().catch(() => undefined);
-        setSession(null);
+      onSignOut={async () => {
+        await api.signOut(AbortSignal.timeout(SIGN_OUT_TIMEOUT_MS));
+        finishSignOut();
       }}
+      onCheckSignOutSession={checkSignOutSession}
       CTA={
         <div className="flex flex-wrap items-center gap-2">
           {page.name === "search" && (
             <Button
               StartIcon="plus"
+              className={shellActionClass}
               onClick={() => navigate({ name: "add" })}
             >
               Add product
@@ -429,9 +457,10 @@ function RivenApp() {
             <Button
               color="secondary"
               StartIcon="arrow-left"
+              className={shellActionClass}
               onClick={goToProducts}
             >
-              Products
+              Back to products
             </Button>
           )}
 
@@ -439,7 +468,14 @@ function RivenApp() {
             <Button
               color="secondary"
               StartIcon="arrow-left"
-              onClick={() => window.history.back()}
+              className={shellActionClass}
+              onClick={() => {
+                if (page.fromOfferList && window.history.length > 1) {
+                  window.history.back();
+                  return;
+                }
+                navigate({ name: "competitors", productId: page.productId }, "replace");
+              }}
             >
               Back to offers
             </Button>
@@ -498,6 +534,7 @@ function RivenApp() {
               name: "detail",
               productId: product.id,
               offerId,
+              fromOfferList: true,
             })
           }
           onDiscover={() => handleDiscover(product)}
@@ -539,10 +576,10 @@ function RivenApp() {
           </p>
           <Button
             color="secondary"
-            className="mt-4"
+            className={`mt-4 ${shellActionClass}`}
             onClick={goToProducts}
           >
-            Back to Products
+            Back to products
           </Button>
         </div>
       )}
