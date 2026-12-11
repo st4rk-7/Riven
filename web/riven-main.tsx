@@ -423,6 +423,7 @@ function RivenApp() {
 
   return (
     <Shell
+      workspaceName={session.retailer.name}
       heading={heading}
       subtitle={subtitle}
       nav={[
