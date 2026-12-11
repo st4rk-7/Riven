@@ -7,6 +7,12 @@ const longWorkspaceName = "Synthetic North Coast Independent Retailers Workspace
 const longProductName = "Synthetic Wireless Keyboard with a Long Product Name for Responsive Workspace Layout Checks";
 const longOfferSeller = "Synthetic Regional Offer Supplier with a Long Storefront Name for Narrow Screen Layout Checks";
 
+// Sign out lives in the account menu: open the menu, then choose Sign out.
+async function openSignOut(page: Page) {
+  await page.getByRole("button", { name: "Account menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+}
+
 async function submitSignIn(page: Page, origin: string, email: string, password: string) {
   await page.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -150,7 +156,7 @@ test("AT-001 valid sign-in persists across a page refresh", async ({ page, baseU
       await route.abort("failed");
     });
 
-    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await openSignOut(page);
     const dialog = page.getByRole("alertdialog", { name: "Sign out of Riven?" });
     const [sessionCheck] = await Promise.all([
       page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/auth/me"),
@@ -209,7 +215,7 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
   expect((await response.json()).retailer).toEqual(expectedRetailer);
 
   await test.step("dialog focus returns to the same trigger across the desktop breakpoint", async () => {
-    const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+    const signOut = page.getByRole("button", { name: "Account menu", exact: true });
     const dialog = page.getByRole("alertdialog", { name: "Sign out of Riven?" });
     const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
 
@@ -218,6 +224,7 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
       const original = await signOut.elementHandle();
       await signOut.focus();
       await page.keyboard.press("Enter");
+      await page.getByRole("menuitem", { name: "Sign out", exact: true }).press("Enter");
       await expect(cancel).toBeFocused();
       await page.setViewportSize({ width: to, height: 500 });
       await expect(dialog).toBeVisible();
@@ -239,7 +246,7 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
     const nav = page.getByRole("navigation", { name: "Workspace navigation" });
     const products = nav.getByRole("link", { name: "Products", exact: true });
     const banner = page.getByRole("banner", { name: "Riven workspace" });
-    const signOut = nav.getByRole("button", { name: "Sign out", exact: true });
+    const signOut = nav.getByRole("button", { name: "Account menu", exact: true });
     const workspaceName = page.getByText(retailer.workspaceName, { exact: true });
     // The brand is in the top bar on small screens and at the top of the sidebar on desktop.
     const brand = page.getByText("Riven", { exact: true }).locator("visible=true");
@@ -252,12 +259,10 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
       await page.setViewportSize({ width, height: width < 431 ? 568 : 900 });
       await expect(nav).toHaveCount(1);
       await expect(products, `Products navigation at ${width} CSS pixels`).toHaveCount(1);
-      await expect(page.getByRole("button", { name: "Sign out", exact: true })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: "Account menu", exact: true })).toHaveCount(1);
       await expect(products.locator("svg")).toBeVisible();
       await expect(products).toHaveAttribute("href", "/app");
       await expect(workspaceName).toHaveCount(0);
-      await expect(signOut).toHaveCSS("background-color", "rgb(255, 255, 255)");
-      await expect(signOut).toHaveCSS("border-top-color", "rgb(9, 95, 223)");
       const accountAction = (await signOut.boundingBox())!;
       const brandBox = (await brand.boundingBox())!;
       const logoBox = (await logo.boundingBox())!;
@@ -278,11 +283,12 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
         }
       }
       if (width >= 1024) {
-        // Desktop: Sign out sits at the bottom of the sidebar, below Products.
-        expect(accountAction.y).toBeGreaterThan(productsBox.y + productsBox.height);
-        expect(accountAction.y + accountAction.height).toBeLessThanOrEqual(navBox.y + navBox.height);
+        // Desktop: the account menu sits beside the logo at the top of the sidebar.
+        expect(accountAction.x).toBeGreaterThan(brandBox.x + brandBox.width);
+        expect(accountAction.y + accountAction.height).toBeLessThanOrEqual(productsBox.y);
+        expect(accountAction.x + accountAction.width).toBeLessThanOrEqual(navBox.x + navBox.width);
       } else {
-        // Small screens: Sign out sits on the right of the navigation bar, level with Products.
+        // Small screens: the account menu sits on the right of the navigation bar, level with Products.
         expect(accountAction.x).toBeGreaterThan(productsBox.x + productsBox.width);
         expect(accountAction.x + accountAction.width).toBeGreaterThan(width / 2);
         expect(Math.abs(accountAction.y + accountAction.height / 2 - (productsBox.y + productsBox.height / 2))).toBeLessThanOrEqual(1);
@@ -344,20 +350,15 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
     expect((await session.json()).retailer).toEqual(expectedRetailer);
   });
 
-  await test.step("Sign out has distinct resting, hover and pressed states", async () => {
-    const signOut = page.getByRole("button", { name: "Sign out", exact: true });
-    await signOut.hover();
-    const hoverFill = "rgb(225, 244, 253)";
-    await expect(signOut).toHaveCSS("background-color", hoverFill);
-    await page.mouse.down();
-    try {
-      await expect(signOut).not.toHaveCSS("background-color", hoverFill);
-    } finally {
-      // Release away from the trigger so inspecting the pressed state doesn't open the dialog.
-      await page.mouse.move(0, 100);
-      await page.mouse.up();
-    }
-    await expect(signOut).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await test.step("the account menu names the workspace and offers Sign out", async () => {
+    const account = page.getByRole("button", { name: "Account menu", exact: true });
+    await account.click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByText(retailer.workspaceName, { exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Sign out", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(account).toBeFocused();
     await expect(page.getByRole("alertdialog", { name: "Sign out of Riven?" })).toBeHidden();
   });
 
@@ -387,14 +388,14 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
     }
   });
 
-  const signOutButton = page.getByRole("button", { name: "Sign out", exact: true });
+  const signOutButton = page.getByRole("button", { name: "Account menu", exact: true });
   const dialog = page.getByRole("alertdialog", { name: "Sign out of Riven?" });
   const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
   const confirm = dialog.getByRole("button", { name: "Yes, sign out", exact: true });
   try {
     await test.step("Cancel and Escape restore focus without sending a sign-out request", async () => {
       await page.setViewportSize({ width: 390, height: 900 });
-      await signOutButton.click();
+      await openSignOut(page);
       await expect(dialog).toHaveAccessibleDescription("Are you sure you want to sign out?");
       await expect(cancel).toBeFocused();
       await cancel.click();
@@ -412,6 +413,7 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
       await page.screenshot({ path: info.outputPath("sign-out-focus.png") });
 
       await page.keyboard.press("Enter");
+      await page.getByRole("menuitem", { name: "Sign out", exact: true }).press("Enter");
       await expect(cancel).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(confirm).toBeFocused();
@@ -427,7 +429,7 @@ test("AT-004 signed-out and logged-out browsers cannot access products", async (
     });
 
     await test.step("a failed and a timed-out request both leave the workspace available for retry", async () => {
-      await signOutButton.click();
+      await openSignOut(page);
       await expect(cancel).toBeFocused();
       await page.screenshot({ path: info.outputPath("sign-out-confirmation.png") });
       await confirm.click();

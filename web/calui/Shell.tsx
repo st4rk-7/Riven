@@ -1,6 +1,8 @@
 // Adapted from Cal.diy's shell, sidebar, and navigation for the Riven workspace.
 import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { useRef, useState, type ReactNode } from "react";
+import { Menu } from "@base-ui/react/menu";
+import { LogOutIcon } from "lucide-react";
+import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import classNames from "./classNames";
 import { Icon, type IconName } from "./Icon";
@@ -42,16 +44,39 @@ function NavigationItem({ item }: { item: NavItem }) {
   );
 }
 
-function SignOutButton() {
+// The Sign out menu item opens the confirmation dialog rendered by SignOutDialog.
+const OpenSignOut = createContext<() => void>(() => {});
+
+// Account menu, as in the Cal.com shell: an avatar with the workspace name and Sign out.
+function AccountMenu({ workspaceName, triggerRef }: { workspaceName: string; triggerRef: RefObject<HTMLButtonElement | null> }) {
+  const openSignOut = useContext(OpenSignOut);
   return (
-    <AlertDialog.Trigger
-      className={classNames(
-        secondaryControl,
-        "border-[color:var(--riven-blue-deep)] bg-white hover:bg-[var(--riven-blue-mist)] active:bg-emphasis",
-      )}
-    >
-      Sign out
-    </AlertDialog.Trigger>
+    <Menu.Root>
+      <Menu.Trigger
+        ref={triggerRef}
+        aria-label="Account menu"
+        className={classNames(navigationTarget, focusRing, "grid place-items-center rounded-full hover:bg-subtle")}
+      >
+        <span aria-hidden="true" className="grid size-8 place-items-center rounded-full bg-[var(--riven-blue-deep)] text-sm font-semibold text-white">
+          {workspaceName.trim().charAt(0).toUpperCase() || "R"}
+        </span>
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner sideOffset={6} align="start" className="z-50">
+          <Menu.Popup className="min-w-56 rounded-xl border border-subtle bg-default p-1 text-sm text-default shadow-lg outline-none">
+            <p className="truncate px-3 pb-2 pt-1.5 text-xs text-subtle">{workspaceName}</p>
+            <div className="mb-1 border-t border-subtle" />
+            <Menu.Item
+              onClick={openSignOut}
+              className="flex min-h-11 cursor-default items-center gap-2 rounded-md px-3 text-red-600 outline-none data-[highlighted]:bg-subtle"
+            >
+              <LogOutIcon className="size-4" aria-hidden="true" />
+              Sign out
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
@@ -59,8 +84,10 @@ function SignOutDialog({
   children,
   onSignOut,
   onCheckSignOutSession,
-}: Pick<ShellProps, "children" | "onSignOut" | "onCheckSignOutSession">) {
+  returnFocus,
+}: Pick<ShellProps, "children" | "onSignOut" | "onCheckSignOutSession"> & { returnFocus: RefObject<HTMLButtonElement | null> }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const inFlight = useRef(false);
   const [pending, setPending] = useState<"sign-out" | "check-session" | null>(null);
   const [feedback, setFeedback] = useState<{ message: string; canCheck: boolean } | null>(null);
@@ -101,17 +128,22 @@ function SignOutDialog({
 
   return (
     <AlertDialog.Root
-      onOpenChange={(open, details) => {
+      open={open}
+      onOpenChange={(next, details) => {
         // Dismissing after submission cannot undo the server request.
-        if (!open && inFlight.current) details.cancel();
-        if (open) setFeedback(null);
+        if (!next && inFlight.current) {
+          details.cancel();
+          return;
+        }
+        if (next) setFeedback(null);
+        setOpen(next);
       }}
     >
-      {children}
+      <OpenSignOut.Provider value={() => setOpen(true)}>{children}</OpenSignOut.Provider>
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />
         <AlertDialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4">
-          <AlertDialog.Popup initialFocus={cancelRef} className="w-full max-w-md rounded-xl border border-subtle bg-default p-5 text-default shadow-lg sm:p-6">
+          <AlertDialog.Popup initialFocus={cancelRef} finalFocus={returnFocus} className="w-full max-w-md rounded-xl border border-subtle bg-default p-5 text-default shadow-lg sm:p-6">
             <AlertDialog.Title className="text-lg font-semibold text-emphasis">Sign out of Riven?</AlertDialog.Title>
             <AlertDialog.Description className="mt-2 text-sm">Are you sure you want to sign out?</AlertDialog.Description>
             {!pending && feedback && <p role="alert" className="mt-3 text-sm text-error">{feedback.message}</p>}
@@ -156,14 +188,18 @@ function SignOutDialog({
 function WorkspaceNavigation({
   nav,
   bottomNav,
+  workspaceName,
+  accountRef,
 }: {
   nav: NavItem[];
   bottomNav: NavItem[];
+  workspaceName: string;
+  accountRef: RefObject<HTMLButtonElement | null>;
 }) {
   return (
     <nav
       aria-label="Workspace navigation"
-      className="flex shrink-0 flex-wrap justify-between gap-2 border-b border-subtle bg-cal-muted px-4 py-2 lg:sticky lg:top-0 lg:h-dvh lg:w-56 lg:flex-col lg:flex-nowrap lg:overflow-y-auto lg:border-b-0 lg:bg-transparent lg:px-3 lg:py-4"
+      className="flex shrink-0 flex-wrap justify-between gap-2 border-b border-subtle bg-cal-muted px-4 py-2 lg:sticky lg:top-0 lg:h-dvh lg:w-56 lg:flex-col lg:flex-nowrap lg:justify-start lg:overflow-y-auto lg:border-b-0 lg:bg-transparent lg:px-3 lg:py-4"
     >
       {/* Desktop: the sidebar carries the brand, like the Cal.com shell; phones use the top bar instead. */}
       <div className="hidden min-h-11 items-center gap-2 px-2 lg:mb-2 lg:flex">
@@ -178,9 +214,9 @@ function WorkspaceNavigation({
           {bottomNav.map((item) => <NavigationItem key={item.name} item={item} />)}
         </div>
       )}
-      {/* One Sign out control: right of the nav bar on small screens, bottom of the sidebar on desktop. */}
-      <div className="flex lg:mt-auto lg:flex-col">
-        <SignOutButton />
+      {/* One account control: right of the nav bar on small screens, beside the logo on desktop. */}
+      <div className="flex lg:absolute lg:right-3 lg:top-4">
+        <AccountMenu workspaceName={workspaceName} triggerRef={accountRef} />
       </div>
     </nav>
   );
@@ -193,6 +229,7 @@ export type ShellProps = {
   children: ReactNode;
   nav: NavItem[];
   bottomNav: NavItem[];
+  workspaceName: string;
   onSignOut: () => Promise<void>;
   onCheckSignOutSession: () => Promise<SignOutSessionStatus>;
 };
@@ -221,6 +258,7 @@ function ShellMain(props: ShellProps) {
 
 export default function Shell(props: ShellProps) {
   const mainContent = useRef<HTMLElement>(null);
+  const accountRef = useRef<HTMLButtonElement>(null);
   return (
     <div className="flex min-h-screen flex-col">
       <a
@@ -234,7 +272,7 @@ export default function Shell(props: ShellProps) {
       >
         Skip to main content
       </a>
-      <SignOutDialog onSignOut={props.onSignOut} onCheckSignOutSession={props.onCheckSignOutSession}>
+      <SignOutDialog onSignOut={props.onSignOut} onCheckSignOutSession={props.onCheckSignOutSession} returnFocus={accountRef}>
         <header
           aria-label="Riven workspace"
           className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-3 border-b border-subtle bg-[var(--riven-blue-mist)] px-4 lg:hidden"
@@ -245,7 +283,7 @@ export default function Shell(props: ShellProps) {
           </div>
         </header>
         <div className="flex flex-1 flex-col lg:flex-row lg:bg-[var(--riven-blue-mist)]" data-testid="dashboard-shell">
-          <WorkspaceNavigation nav={props.nav} bottomNav={props.bottomNav} />
+          <WorkspaceNavigation nav={props.nav} bottomNav={props.bottomNav} workspaceName={props.workspaceName} accountRef={accountRef} />
           {/* Desktop: content sits in a rounded panel beside the sidebar. */}
           <main ref={mainContent} id="main-content" tabIndex={-1} className="relative z-0 min-w-0 flex-1 bg-default focus:outline-none lg:my-2 lg:mr-2 lg:rounded-xl lg:border lg:border-subtle">
             <div className="mx-auto w-full max-w-6xl p-4 lg:p-6">

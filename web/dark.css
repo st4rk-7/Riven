@@ -27,3 +27,4 @@
 .dark .border-black\/20 { border-color: #444444; }
 /* Inverted badges (black fill, white text) become light fill, dark text. */
 .dark .bg-\[var\(--riven-black\)\].text-\[var\(--riven-white\)\] { color: #0c0c0c; }
+.dark .text-red-600 { color: #f87171; }
