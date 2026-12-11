@@ -31,6 +31,11 @@ export async function currentRates(): Promise<Rates | null> {
   return cached?.rates ?? null;
 }
 
+// The last fetched rates without a network call, for code that runs inside a database transaction.
+export function cachedRates(): Rates | null {
+  return cached?.rates ?? null;
+}
+
 export function registerRateRoutes(app: FastifyInstance) {
   app.get("/api/v1/rates", async (_request, reply) => {
     const rates = await currentRates();

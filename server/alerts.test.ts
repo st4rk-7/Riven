@@ -18,6 +18,20 @@ describe("alertsFor (FR-08)", () => {
     expect(kinds(alertsFor(reading("19.99"), reading("19.99", "in_stock", "USD"), product, "Shop"))).toEqual([]);
   });
 
+  it("converts currencies for below-your-price, but not for a 5% change", () => {
+    const rates = { date: "2026-12-11", perEuro: { EUR: 1, USD: 1.088, SGD: 1.4064 } };
+    const own = { name: "Headphones", ownPrice: "300.00", ownCurrency: "USD" };
+    // 337.11 SGD is about 260.79 USD.
+    expect(alertsFor(reading(null, "in_stock", "SGD"), reading("337.11", "in_stock", "SGD"), own, "Amazon on Amazon UK", rates))
+      .toEqual([{ kind: "below_own_price", message: "Amazon on Amazon UK is now 337.11 SGD (≈ 260.79 USD), below your price of 300.00 USD for Headphones." }]);
+    // 400 SGD (about 309 USD) was above 300 USD, 337.11 SGD is below: a crossing.
+    expect(kinds(alertsFor(reading("400.00", "in_stock", "SGD"), reading("337.11", "in_stock", "SGD"), own, "Shop", rates))).toEqual(["below_own_price", "price_change"]);
+    // Already below: no new alert.
+    expect(kinds(alertsFor(reading("340.00", "in_stock", "SGD"), reading("337.11", "in_stock", "SGD"), own, "Shop", rates))).toEqual([]);
+    // No rate for the currency: no guess.
+    expect(kinds(alertsFor(reading(null, "in_stock", "LKR"), reading("100.00", "in_stock", "LKR"), own, "Shop", rates))).toEqual([]);
+  });
+
   it("alerts on a 5% price change and on stock changes", () => {
     expect(alertsFor(reading("100.00"), reading("95.00"), { ...product, ownPrice: null }, "Shop on Amazon UK"))
       .toEqual([{ kind: "price_change", message: "Shop on Amazon UK changed from 100.00 GBP to 95.00 GBP (-5%) for Kettle." }]);

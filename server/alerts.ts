@@ -1,5 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 
+import { cachedRates, type Rates } from "./rates.js";
+
 // FR-08 alerts: decided when a new reading of a confirmed offer is saved, emailed by a worker.
 export type AlertKind = "below_own_price" | "price_change" | "stock_change";
 export type Reading = { price: string | null; currency: string | null; availability: string };
@@ -9,18 +11,31 @@ const PRICE_CHANGE = 0.05;
 const STOCK = new Set(["in_stock", "out_of_stock"]);
 const money = (price: string, currency: string | null) => `${price} ${currency ?? ""}`.trim();
 
+// Daily ECB rates; null when either currency has no rate, so no alert is guessed.
+function toCurrency(amount: number, from: string | null, to: string | null, rates: Rates | null): number | null {
+  if (from === to) return amount;
+  const fromRate = from ? rates?.perEuro[from] : undefined;
+  const toRate = to ? rates?.perEuro[to] : undefined;
+  return fromRate && toRate ? (amount / fromRate) * toRate : null;
+}
+
 // Compares a listing's new reading with its previous one. Each condition fires on the change itself,
 // so a price that stays below the retailer's price does not alert again on every check.
-export function alertsFor(previous: Reading, current: Reading, product: OwnPrice, where: string): { kind: AlertKind; message: string }[] {
+// "Below your price" compares in the retailer's currency, converting the marketplace's currency when needed;
+// a 5% change is judged in the offer's own currency only, so exchange-rate moves never count as price changes.
+export function alertsFor(previous: Reading, current: Reading, product: OwnPrice, where: string, rates: Rates | null = null): { kind: AlertKind; message: string }[] {
   const alerts: { kind: AlertKind; message: string }[] = [];
   const sameCurrency = previous.currency === current.currency;
   const before = previous.price === null ? null : Number(previous.price);
   const now = current.price === null ? null : Number(current.price);
 
-  if (now !== null && product.ownPrice && current.currency === product.ownCurrency) {
+  if (now !== null && product.ownPrice) {
     const own = Number(product.ownPrice);
-    if (now < own && (before === null || !sameCurrency || before >= own)) {
-      alerts.push({ kind: "below_own_price", message: `${where} is now ${money(current.price!, current.currency)}, below your price of ${money(product.ownPrice, product.ownCurrency)} for ${product.name}.` });
+    const nowOwn = toCurrency(now, current.currency, product.ownCurrency, rates);
+    const beforeOwn = before === null ? null : toCurrency(before, previous.currency, product.ownCurrency, rates);
+    if (nowOwn !== null && nowOwn < own && (beforeOwn === null || beforeOwn >= own)) {
+      const converted = current.currency === product.ownCurrency ? "" : ` (≈ ${money(nowOwn.toFixed(2), product.ownCurrency)})`;
+      alerts.push({ kind: "below_own_price", message: `${where} is now ${money(current.price!, current.currency)}${converted}, below your price of ${money(product.ownPrice, product.ownCurrency)} for ${product.name}.` });
     }
   }
   if (before !== null && now !== null && sameCurrency && before > 0 && Math.abs(now - before) / before >= PRICE_CHANGE) {
@@ -44,7 +59,7 @@ export async function recordAlerts(
     [saved.productId, retailerId]);
   if (!product) return;
   const where = saved.seller ? `${saved.seller} on ${saved.source}` : `An offer on ${saved.source}`;
-  for (const alert of alertsFor(previous, saved, product, where)) {
+  for (const alert of alertsFor(previous, saved, product, where, cachedRates())) {
     await connection.query(
       `INSERT INTO alerts (retailer_id, product_id, observation_id, kind, message) VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (observation_id, kind) DO NOTHING`,
